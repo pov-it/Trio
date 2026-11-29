@@ -369,6 +369,8 @@ extension AIInsights {
                     Spacer(minLength: 8)
                     trailing()
                 }
+                // Above the macro row, so an unfolded portion slider is never covered by the calories.
+                .zIndex(1)
                 HStack(spacing: 8) {
                     macroCell(String(localized: "Fat", comment: "Fat macro"), fat, Color(red: 0.98, green: 0.78, blue: 0.22))
                     macroCell(String(localized: "Protein", comment: "Protein macro"), protein, Color(red: 0.96, green: 0.45, blue: 0.45))

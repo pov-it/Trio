@@ -882,6 +882,8 @@ extension AIInsights {
         /// whole-meal math as FoodFinder (`FoodAnalysisResult.scaledToMealPortion`). Not written
         /// back to the library: the saved meal stays what was recorded.
         @State private var workingResult: FoodAnalysisResult
+        /// True while the bolus button's portion slider is unfolded; the multiplier badge steps aside.
+        @State private var bolusSliderActive = false
         /// HD photo from the gallery store, for meals whose capture has left the recent list.
         @State private var photoData: Data?
         @State private var showStickyTitle = false
@@ -1096,6 +1098,9 @@ extension AIInsights {
                         },
                         onChange: { newValue in
                             workingResult = workingResult.scaledToMealPortion(newValue)
+                        },
+                        onActiveChange: { active in
+                            bolusSliderActive = active
                         }
                     ) {
                         MealGlassIconButton(
@@ -1118,6 +1123,9 @@ extension AIInsights {
                                 .background(Capsule().fill(Color.white))
                                 .fixedSize()
                                 .offset(x: 6, y: -6)
+                                .scaleEffect(bolusSliderActive ? 0.2 : 1, anchor: .center)
+                                .opacity(bolusSliderActive ? 0 : 1)
+                                .animation(.spring(response: 0.28, dampingFraction: 0.72), value: bolusSliderActive)
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
                         }
