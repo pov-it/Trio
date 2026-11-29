@@ -27,6 +27,8 @@ extension AIInsights {
         let result: FoodAnalysisResult
         /// False for a Trio meal preset, which has no photo or meal time of its own.
         let isKept: Bool
+        /// How often the meal was analysed in FoodFinder under its name. Orders the saved meals.
+        var useCount: Int = 0
     }
 
     /// What the chips above the meals narrow the library to.
@@ -170,14 +172,35 @@ extension AIInsights {
         }
 
         /// One entry per meal id, like `historyMeals`; a meal kept under two names shows once, as its newest save.
+        /// Most used first: a breakfast eaten every day comes before a one-off. Uses the larger of the FoodFinder
+        /// analysis count and the number of meals in the history with the same name; ties go to the latest.
         private var savedDisplayMeals: [DisplayMeal] {
-            savedMeals.map { saved in
+            var historyCounts: [String: Int] = [:]
+            for meal in historyMeals {
+                historyCounts[MealEventIdentity.normalized(meal.title), default: 0] += 1
+            }
+            let useCounts = Dictionary(
+                savedMeals.map { ($0.id, $0.useCount) },
+                uniquingKeysWith: { max($0, $1) }
+            )
+            func score(_ meal: DisplayMeal) -> Int {
+                max(useCounts[meal.savedID ?? ""] ?? 0, historyCounts[MealEventIdentity.normalized(meal.title)] ?? 0)
+            }
+            return savedMeals.map { saved in
                 var meal = Self.makeDisplayMeal(result: saved.result)
                 meal.savedID = saved.id
                 meal.isUndated = !saved.isKept
                 return meal
             }
             .aiInsightsUniqued(by: \.id)
+            .sorted { lhs, rhs in
+                let l = score(lhs)
+                let r = score(rhs)
+                if l != r { return l > r }
+                if lhs.isUndated != rhs.isUndated { return !lhs.isUndated }
+                if lhs.date != rhs.date { return lhs.date > rhs.date }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
         }
 
         /// Every meal once: the history, then the saved meals that are not part of it.
@@ -1083,6 +1106,21 @@ extension AIInsights {
                                 comment: "Meal detail bolus button. Does not deliver insulin."
                             )
                         )
+                        .overlay(alignment: .topTrailing) {
+                            // Always visible, so it is clear the button has a portion multiplier you can hold.
+                            Text("×" + PortionDragTrack.label(workingResult.appliedMealPortionMultiplier))
+                                .font(.system(size: 11, weight: .bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .foregroundStyle(.black)
+                                .frame(minWidth: 26)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.white))
+                                .fixedSize()
+                                .offset(x: 6, y: -6)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
                     .disabled(
                         workingResult.totalCarbs == 0

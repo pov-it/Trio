@@ -675,6 +675,14 @@ extension AIInsights {
             saveFrequentMeals()
         }
 
+        /// How many times a meal with this name was analysed. Orders the saved meals.
+        func mealUsageCount(named name: String) -> Int {
+            let key = Self.normalizeMealKey(name)
+            guard !key.isEmpty else { return 0 }
+            let counts = UserDefaults.standard.dictionary(forKey: Self.usageCountsKey) as? [String: Int] ?? [:]
+            return counts[key] ?? 0
+        }
+
         private static func normalizeMealKey(_ name: String) -> String {
             name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
@@ -2419,6 +2427,26 @@ extension AIInsights {
                     item.name
                 )
             )
+        }
+
+        /// Camera entry point: a barcode seen while the camera stays open. Looks the product up and
+        /// appends it as a draft attachment, skipping barcodes that are already attached. No global
+        /// busy state or banner, so the camera keeps scanning.
+        @MainActor
+        func attachScannedBarcodeFromCamera(_ barcode: String) async -> AIInsights.CameraBarcodeOutcome {
+            if let existing = capturedBarcodeItems.first(where: { $0.barcode == barcode }) {
+                return .duplicate(existing.name)
+            }
+            guard let item = await fetchOpenFoodFactsItem(barcode: barcode) else {
+                errorMessage = nil
+                barcodeStatusMessage = nil
+                return .notFound
+            }
+            if let existing = capturedBarcodeItems.first(where: { $0.barcode == item.barcode }) {
+                return .duplicate(existing.name)
+            }
+            capturedBarcodeItems.append(item)
+            return .added(item.name)
         }
 
         @MainActor

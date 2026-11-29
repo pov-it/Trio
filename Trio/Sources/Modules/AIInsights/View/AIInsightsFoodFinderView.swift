@@ -12,20 +12,14 @@ extension AIInsights {
         @Environment(AppState.self) var appState
         @Environment(\.managedObjectContext) var moc
         @FocusState private var isTextFieldFocused: Bool
-        @State private var isComposerExpanded: Bool = false
+        @State private var previewAttachment: UIImage?
         @State private var isEditingTotals = false
         /// The meal library's search field on the start page; the composer steps aside while it is in use.
         @FocusState private var isLibrarySearchFocused: Bool
         @State private var editingFoodItem: FoodItem?
         @State private var editingGramsItem: FoodItem?
         @State private var selectedSourceItem: FoodItem?
-        @State private var compactInputMeasuredHeight: CGFloat = 0
-        @State private var compactInputSingleLineHeight: CGFloat = 0
-        @GestureState private var composerDragOffset: CGFloat = 0
-        @State private var isComposerDragActive = false
         @State private var keyboardLift: CGFloat = 0
-        @State private var dragFrozenKeyboardLift: CGFloat = 0
-        @Namespace private var composerNamespace
 
         @FetchRequest(
             entity: MealPresetStored.entity(),
@@ -104,20 +98,28 @@ extension AIInsights {
                     targetCount: min(
                         AIInsights.CameraCaptureView.mealPhotoTarget,
                         max(1, state.maxFoodFinderImages - state.capturedImages.count)
-                    )
-                ) { images in
-                    state.attachImages(images)
-                }
+                    ),
+                    onBarcodeScanned: { barcode, done in
+                        Task { @MainActor in
+                            done(await state.attachScannedBarcodeFromCamera(barcode))
+                        }
+                    },
+                    onImagesCaptured: { images in
+                        state.attachImages(images)
+                    }
+                )
                 .ignoresSafeArea()
             }
-            .fullScreenCover(isPresented: $state.showBarcodeScanner) {
-                AIInsights.BarcodeScannerView(dismissOnScan: true) { barcode in
-                    state.showBarcodeScanner = false
-                    Task {
-                        await state.attachScannedBarcode(barcode)
-                    }
+            .fullScreenCover(isPresented: Binding(
+                get: { previewAttachment != nil },
+                set: { if !$0 { previewAttachment = nil } }
+            )) {
+                if let previewAttachment {
+                    AIInsights.MealPhotoViewer(
+                        image: previewAttachment,
+                        title: String(localized: "Attached photo", comment: "FoodFinder attached photo viewer title")
+                    )
                 }
-                .ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $state.showPhotoPicker) {
                 AIInsights.PhotoLibraryPickerView(
@@ -263,7 +265,12 @@ extension AIInsights {
                     AIInsights.MealLibrarySection(
                         fallbackResults: recent,
                         savedMeals: saved.map { entry in
-                            LibrarySavedMeal(id: entry.id, result: entry.result, isKept: entry.isKept)
+                            LibrarySavedMeal(
+                                id: entry.id,
+                                result: entry.result,
+                                isKept: entry.isKept,
+                                useCount: state.mealUsageCount(named: mealTitle(for: entry.result))
+                            )
                         },
                         onOpenInFoodFinder: { result in
                             state.currentResult = result
@@ -1573,13 +1580,7 @@ extension AIInsights {
 
         private var foodInputBar: some View {
             VStack(spacing: 8) {
-                if isComposerExpanded {
-                    composerDragHandle
-                    if let result = state.currentResult {
-                        expandedContextBanner(result)
-                    }
-                    composerActionGrid
-                } else if let result = state.currentResult {
+                if let result = state.currentResult {
                     compactContextBanner(result)
                 }
 
@@ -1605,29 +1606,13 @@ extension AIInsights {
             }
             // Pad below the rounded bar, then paint the same fill through that
             // gap so the list does not flash between the bar and the keyboard.
-            .padding(.bottom, isComposerDragActive ? dragFrozenKeyboardLift : keyboardLift)
+            .padding(.bottom, keyboardLift)
             .background {
                 composerBarFill
                     .ignoresSafeArea(.container, edges: .bottom)
             }
-            .aiInsightsComposerKeyboardLift(isDragging: isComposerDragActive) { lift in
+            .aiInsightsComposerKeyboardLift(isDragging: false) { lift in
                 keyboardLift = lift
-            }
-            // Offset does not change layout, and the lift is frozen for the
-            // gesture, so the keyboard pad cannot chase the finger.
-            .offset(y: isComposerExpanded ? composerDragOffset : 0)
-            .transaction { transaction in
-                if isComposerDragActive {
-                    transaction.animation = nil
-                    transaction.disablesAnimations = true
-                }
-            }
-            .onChange(of: composerDragOffset) { _, offset in
-                // Gesture cancellation resets GestureState without onEnded.
-                // Unfreeze the keyboard lift or the bar stays stuck.
-                if offset == 0 {
-                    isComposerDragActive = false
-                }
             }
         }
 
@@ -1635,43 +1620,31 @@ extension AIInsights {
             colorScheme == .dark ? Color.bgDarkBlue.opacity(0.96) : Color.white.opacity(0.96)
         }
 
+        /// ChatGPT-style bar: camera on the left (it also scans barcodes and opens the library),
+        /// the prompt field with a dictation mic on its right, then the send button.
         private var compactFoodInputRow: some View {
-            HStack(spacing: 8) {
-                if isComposerExpanded {
-                    collapseComposerButton
-                } else {
-                    expandComposerButton
-                        .disabled(state.isAnalyzing)
-                }
+            HStack(alignment: .bottom, spacing: 8) {
+                cameraButton
 
-                TextField(
-                    compactInputPlaceholder,
-                    text: $state.foodDescription,
-                    axis: .vertical
-                )
-                .lineLimit(1...(isComposerExpanded ? 6 : 1))
-                .focused($isTextFieldFocused)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(minHeight: 40)
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField(
+                        compactInputPlaceholder,
+                        text: $state.foodDescription,
+                        axis: .vertical
+                    )
+                    .lineLimit(1...6)
+                    .focused($isTextFieldFocused)
+                    .textFieldStyle(.plain)
+                    .padding(.leading, 12)
+                    .padding(.vertical, 10)
+
+                    dictationButton
+                }
+                .frame(minHeight: 42)
                 .background(
-                    RoundedRectangle(cornerRadius: 20)
+                    RoundedRectangle(cornerRadius: 21)
                         .fill(colorScheme == .dark ? Color.bgDarkerDarkBlue : Color(.systemGray6))
                 )
-                .overlay(alignment: .topLeading) {
-                    compactInputMeasurementLayer
-                }
-                .onPreferenceChange(FoodFinderCompactInputHeightKey.self) { height in
-                    compactInputMeasuredHeight = height
-                    expandCompactInputIfNeeded(measuredHeight: height)
-                }
-                .onPreferenceChange(FoodFinderCompactInputSingleLineHeightKey.self) { height in
-                    compactInputSingleLineHeight = height
-                }
-                .onChange(of: state.foodDescription) {
-                    expandCompactInputIfNeeded(measuredHeight: compactInputMeasuredHeight)
-                }
                 .layoutPriority(1)
 
                 foodSearchButton
@@ -1709,188 +1682,12 @@ extension AIInsights {
             .padding(.horizontal, 12)
         }
 
-        private var compactInputMeasurementLayer: some View {
-            ZStack(alignment: .topLeading) {
-                compactInputMeasuredText(compactInputMeasurementText)
-                    .background(
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: FoodFinderCompactInputHeightKey.self,
-                                value: proxy.size.height
-                            )
-                        }
-                    )
-
-                compactInputMeasuredText("Ag")
-                    .background(
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: FoodFinderCompactInputSingleLineHeightKey.self,
-                                value: proxy.size.height
-                            )
-                        }
-                    )
-            }
-            .opacity(0)
-            .allowsHitTesting(false)
-        }
-
-        private var compactInputMeasurementText: String {
-            let text = state.foodDescription.isEmpty ? compactInputPlaceholder : state.foodDescription
-            return text.isEmpty ? " " : text
-        }
-
-        private func compactInputMeasuredText(_ text: String) -> some View {
-            Text(text)
-                .font(.body)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-
-        private func expandCompactInputIfNeeded(measuredHeight: CGFloat) {
-            guard !isComposerExpanded,
-                  isTextFieldFocused,
-                  !state.foodDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { return }
-
-            let singleLineHeight = compactInputSingleLineHeight > 0 ? compactInputSingleLineHeight : 40
-            let needsAnotherLine = measuredHeight > singleLineHeight + 6 || state.foodDescription.contains("\n")
-            guard needsAnotherLine else { return }
-
-            expandComposer(keepKeyboard: true)
-        }
-
-        private func expandedContextBanner(_ result: FoodAnalysisResult) -> some View {
-            HStack(spacing: 6) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.caption.bold())
-                Text(
-                    String(
-                        format: String(localized: "Adding to \"%@\"", comment: "FoodFinder add ingredient context banner"),
-                        mealTitle(for: result)
-                    )
-                )
-                .font(.caption.bold())
-                .lineLimit(1)
-                Spacer()
-            }
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                Capsule()
-                    .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12))
-            )
-        }
-
-        private func expandComposer(keepKeyboard: Bool) {
-            withAnimation(.interactiveSpring(response: 0.42, dampingFraction: 0.88, blendDuration: 0.08)) {
-                isComposerExpanded = true
-            }
-            if keepKeyboard {
-                isTextFieldFocused = true
-            }
-        }
-
-        private func collapseComposer(keepKeyboard: Bool) {
-            withAnimation(.interactiveSpring(response: 0.42, dampingFraction: 0.9, blendDuration: 0.08)) {
-                isComposerExpanded = false
-            }
-            isTextFieldFocused = keepKeyboard
-        }
-
-        private var composerDragHandle: some View {
-            Capsule()
-                .fill(Color.secondary.opacity(0.38))
-                .frame(width: 44, height: 5)
-                .padding(.top, 1)
-                .padding(.bottom, 2)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .highPriorityGesture(composerDismissDragGesture)
-                .accessibilityLabel(String(localized: "Drag down to collapse", comment: "FoodFinder composer drag handle accessibility label"))
-        }
-
-        private var composerDismissDragGesture: some Gesture {
-            DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                .updating($composerDragOffset) { value, state, transaction in
-                    // GestureState otherwise springs every sample and fights
-                    // the keyboard pad. The finger owns this offset.
-                    transaction.animation = nil
-                    transaction.disablesAnimations = true
-                    state = max(0, value.translation.height)
-                }
-                .onChanged { _ in
-                    guard !isComposerDragActive else { return }
-                    dragFrozenKeyboardLift = keyboardLift
-                    isComposerDragActive = true
-                }
-                .onEnded { value in
-                    isComposerDragActive = false
-                    let shouldCollapse = value.translation.height > 64 || value.predictedEndTranslation.height > 120
-                    guard shouldCollapse else { return }
-                    collapseComposer(keepKeyboard: false)
-                }
-        }
-
-        private var composerActionGrid: some View {
-            HStack(spacing: 18) {
-                composerActionButton(
-                    systemImage: "camera.fill",
-                    title: String(localized: "Camera", comment: "Composer camera button"),
-                    matchedID: "composer-camera"
-                ) {
-                    isTextFieldFocused = false
-                    state.showCamera = true
-                }
-                .disabled(state.isAnalyzing || state.capturedImages.count >= state.maxFoodFinderImages)
-
-                composerActionButton(
-                    systemImage: "photo.on.rectangle",
-                    title: String(localized: "Library", comment: "Composer photo library button"),
-                    matchedID: "composer-library"
-                ) {
-                    isTextFieldFocused = false
-                    state.showPhotoPicker = true
-                }
-                .disabled(state.isAnalyzing || state.capturedImages.count >= state.maxFoodFinderImages)
-
-                composerActionButton(
-                    systemImage: "barcode.viewfinder",
-                    title: String(localized: "Barcode", comment: "Composer barcode button"),
-                    matchedID: "composer-barcode"
-                ) {
-                    isTextFieldFocused = false
-                    state.showBarcodeScanner = true
-                }
-                .disabled(state.isAnalyzing)
-
-                composerActionButton(
-                    systemImage: state.isDictating || state.isTranscribingDictation ? "mic.fill" : "mic",
-                    title: state.isTranscribingDictation
-                        ? String(localized: "Loading", comment: "Composer dictation loading")
-                        : state.isDictating
-                        ? String(localized: "Stop", comment: "Composer dictation stop")
-                        : String(localized: "Dictate", comment: "Composer dictation start"),
-                    matchedID: "composer-mic",
-                    tint: state.isDictating ? .red : nil,
-                    showsProgress: state.isTranscribingDictation
-                ) {
-                    state.toggleDictation()
-                }
-                .disabled(state.isAnalyzing || state.isTranscribingDictation)
-            }
-            .frame(maxWidth: .infinity)
-        }
-
-        private var expandComposerButton: some View {
+        private var cameraButton: some View {
             Button {
-                expandComposer(keepKeyboard: true)
+                isTextFieldFocused = false
+                state.showCamera = true
             } label: {
-                Image(systemName: "plus")
+                Image(systemName: "camera.fill")
                     .font(.system(size: 18, weight: .semibold))
                     .frame(width: 42, height: 42)
                     .background(
@@ -1903,73 +1700,37 @@ extension AIInsights {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "Open FoodFinder tools", comment: "Expand FoodFinder tools button"))
             .foregroundStyle(colorScheme == .dark ? .white : .primary)
+            .disabled(state.isAnalyzing)
+            .accessibilityLabel(String(localized: "Camera, scan barcodes, photo library", comment: "FoodFinder camera button accessibility label"))
         }
 
-        private var collapseComposerButton: some View {
+        private var dictationButton: some View {
             Button {
-                collapseComposer(keepKeyboard: true)
+                state.toggleDictation()
             } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 42, height: 42)
-                    .background(
-                        Circle()
-                            .fill(colorScheme == .dark ? Color.bgDarkerDarkBlue : Color(.systemGray5))
-                    )
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(colorScheme == .dark ? .white : .primary)
-            .accessibilityLabel(String(localized: "Close FoodFinder tools", comment: "Collapse FoodFinder tools button"))
-        }
-
-        private func peekingComposerIcon(_ systemImage: String, matchedID: String) -> some View {
-            Image(systemName: systemImage)
-                .font(.system(size: 8, weight: .semibold))
-                .frame(width: 18, height: 18)
-                .background(Circle().fill(Color.accentColor.opacity(0.16)))
-                .foregroundStyle(systemImage == "mic.fill" ? .red : Color.accentColor)
-                .matchedGeometryEffect(id: matchedID, in: composerNamespace)
-        }
-
-        private func composerActionButton(
-            systemImage: String,
-            title: String,
-            matchedID: String,
-            tint: Color? = nil,
-            showsProgress: Bool = false,
-            action: @escaping () -> Void
-        ) -> some View {
-            Button(action: action) {
-                VStack(spacing: 5) {
-                    ZStack {
-                        if showsProgress {
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: tint ?? Color.accentColor))
-                                .scaleEffect(0.82)
-                        } else {
-                            Image(systemName: systemImage)
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(tint ?? Color.accentColor)
-                        }
+                ZStack {
+                    if state.isTranscribingDictation {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: Color.accentColor))
+                            .scaleEffect(0.8)
+                    } else {
+                        Image(systemName: state.isDictating ? "stop.circle.fill" : "mic.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(state.isDictating ? Color.red : Color.accentColor)
+                            .symbolEffect(.pulse, isActive: state.isDictating)
                     }
-                    .frame(width: 48, height: 48)
-                    .glassMaterialFill(Circle())
-                    .overlay(
-                        Circle().fill((tint ?? Color.accentColor).opacity(colorScheme == .dark ? 0.22 : 0.12))
-                    )
-
-                    Text(title)
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .foregroundStyle(colorScheme == .dark ? .white : .primary)
                 }
-                .frame(minWidth: 58)
-                .padding(.vertical, 4)
+                .frame(width: 42, height: 42)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(state.isAnalyzing || state.isTranscribingDictation)
+            .accessibilityLabel(
+                state.isDictating
+                    ? String(localized: "Stop dictation", comment: "FoodFinder dictation stop accessibility label")
+                    : String(localized: "Dictate", comment: "FoodFinder dictation start accessibility label")
+            )
         }
 
         private var foodSearchButton: some View {
@@ -2005,7 +1766,7 @@ extension AIInsights {
         }
 
         private func submitFoodFinderInput() {
-            collapseComposer(keepKeyboard: false)
+            isTextFieldFocused = false
             Task {
                 if state.currentResult != nil {
                     await state.addIngredientFromCurrentInput()
@@ -2037,6 +1798,10 @@ extension AIInsights {
                                     .scaledToFill()
                                     .frame(width: 56, height: 56)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .contentShape(RoundedRectangle(cornerRadius: 10))
+                                    .onTapGesture { previewAttachment = img }
+                                    .accessibilityLabel(String(localized: "View photo", comment: "FoodFinder attached photo thumbnail"))
+                                    .accessibilityAddTraits(.isButton)
 
                                 Button {
                                     withAnimation(.easeInOut(duration: 0.18)) {
@@ -2446,22 +2211,6 @@ private struct FoodItemEditSheet: View {
 
     private static func format(_ value: Double) -> String {
         String(format: "%.0f", value)
-    }
-}
-
-private struct FoodFinderCompactInputHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct FoodFinderCompactInputSingleLineHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }
 

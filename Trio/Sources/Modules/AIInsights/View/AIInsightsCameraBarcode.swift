@@ -14,11 +14,15 @@ extension AIInsights {
 
         @Environment(\.dismiss) var dismiss
         var targetCount: Int = Self.mealPhotoTarget
+        /// Called for each new product barcode seen while the camera is open. The camera stays open;
+        /// report the result through the completion so it can show a confirmation.
+        var onBarcodeScanned: ((String, @escaping (CameraBarcodeOutcome) -> Void) -> Void)?
         var onImagesCaptured: ([Data]) -> Void
 
         func makeUIViewController(context: Context) -> AICameraCaptureViewController {
             let vc = AICameraCaptureViewController()
             vc.targetCount = max(1, targetCount)
+            vc.onBarcodeScanned = onBarcodeScanned
             vc.onCapturedBatch = { images in
                 if !images.isEmpty {
                     onImagesCaptured(images)
@@ -32,6 +36,13 @@ extension AIInsights {
         func updateUIViewController(_ uiViewController: AICameraCaptureViewController, context _: Context) {
             uiViewController.targetCount = max(1, targetCount)
         }
+    }
+
+    /// What happened to a barcode the camera saw.
+    enum CameraBarcodeOutcome {
+        case added(String)
+        case duplicate(String)
+        case notFound
     }
 
     /// Standalone Photo Library picker. Used as the entry-point when the user wants
@@ -103,13 +114,21 @@ extension AIInsights {
 
     /// Backing view-controller for `CameraCaptureView`.
     /// Stays open after each shot until `targetCount` (default 3) or Done.
-    final class AICameraCaptureViewController: UIViewController, AVCapturePhotoCaptureDelegate, PHPickerViewControllerDelegate {
+    final class AICameraCaptureViewController: UIViewController, AVCapturePhotoCaptureDelegate, PHPickerViewControllerDelegate,
+        AVCaptureMetadataOutputObjectsDelegate
+    {
+        var onBarcodeScanned: ((String, @escaping (CameraBarcodeOutcome) -> Void) -> Void)?
         var onCapturedBatch: (([Data]) -> Void)?
         var onCancel: (() -> Void)?
         var targetCount: Int = CameraCaptureView.mealPhotoTarget
 
         private let session = AVCaptureSession()
         private let photoOutput = AVCapturePhotoOutput()
+        private let metadataOutput = AVCaptureMetadataOutput()
+        private var scannedCodes = Set<String>()
+        private var scannedCount = 0
+        private weak var toastLabel: CameraToastLabel?
+        private var toastToken = 0
         private var previewLayer: AVCaptureVideoPreviewLayer?
         private weak var device: AVCaptureDevice?
         private var flashMode: AVCaptureDevice.FlashMode = .auto
@@ -123,16 +142,12 @@ extension AIInsights {
         private var isCapturing = false
         private var didFinish = false
 
-        private var plannedAngles: [MealCaptureAngle] {
-            Array(MealCaptureAngle.allCases.prefix(max(1, targetCount)))
-        }
-
         override func viewDidLoad() {
             super.viewDidLoad()
             view.backgroundColor = .black
             configureSession()
             configureUI()
-            showHint(for: plannedAngles.first ?? .topDown, flash: false)
+            showHint(flash: false)
         }
 
         override func viewWillDisappear(_ animated: Bool) {
@@ -160,6 +175,13 @@ extension AIInsights {
             }
             if session.canAddOutput(photoOutput) {
                 session.addOutput(photoOutput)
+            }
+            if onBarcodeScanned != nil, session.canAddOutput(metadataOutput) {
+                session.addOutput(metadataOutput)
+                metadataOutput.setMetadataObjectsDelegate(self, queue: .main)
+                // Product barcodes only; QR codes on packaging are not food data.
+                let wanted: [AVMetadataObject.ObjectType] = [.ean13, .ean8, .upce]
+                metadataOutput.metadataObjectTypes = wanted.filter { metadataOutput.availableMetadataObjectTypes.contains($0) }
             }
             session.commitConfiguration()
 
@@ -230,8 +252,15 @@ extension AIInsights {
             caption.layer.shadowColor = UIColor.black.cgColor
             caption.layer.shadowOpacity = 0.8
             caption.layer.shadowRadius = 4
+            caption.numberOfLines = 2
             view.addSubview(caption)
             hintCaption = caption
+
+            let toast = CameraToastLabel()
+            toast.translatesAutoresizingMaskIntoConstraints = false
+            toast.alpha = 0
+            view.addSubview(toast)
+            toastLabel = toast
 
             let bottomBar = UIView()
             bottomBar.translatesAutoresizingMaskIntoConstraints = false
@@ -282,7 +311,12 @@ extension AIInsights {
                 hint.heightAnchor.constraint(equalToConstant: 180),
 
                 caption.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-                caption.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 8),
+                caption.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -14),
+
+                toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                toast.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 12),
+                toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
+                toast.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20),
                 caption.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
                 caption.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
 
@@ -307,35 +341,105 @@ extension AIInsights {
 
         private func refreshChrome() {
             let taken = capturedJPEGs.count
-            countLabel?.text = "\(taken)/\(targetCount)"
-            doneButton?.isEnabled = taken > 0
-            doneButton?.alpha = taken > 0 ? 1 : 0.45
+            var countText = "\(taken)/\(targetCount)"
+            if scannedCount > 0 {
+                countText += "  ·  ▮ \(scannedCount)"
+            }
+            countLabel?.text = countText
+            let hasContent = taken > 0 || scannedCount > 0
+            doneButton?.isEnabled = hasContent
+            doneButton?.alpha = hasContent ? 1 : 0.45
             captureButton?.isEnabled = !isCapturing && taken < targetCount
             captureButton?.alpha = (taken < targetCount) ? 1 : 0.4
         }
 
-        private func currentAngle() -> MealCaptureAngle {
-            let index = min(capturedJPEGs.count, max(0, plannedAngles.count - 1))
-            return plannedAngles[index]
+        /// A soft, always-on cue instead of fixed camera angles: photos and barcodes both work here.
+        private func showHint(flash: Bool) {
+            hintView?.isHidden = true
+            let text = NSMutableAttributedString()
+            if let icon = UIImage(systemName: "barcode.viewfinder")?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+                let attachment = NSTextAttachment()
+                attachment.image = icon
+                attachment.bounds = CGRect(x: 0, y: -4, width: 22, height: 20)
+                text.append(NSAttributedString(attachment: attachment))
+                text.append(NSAttributedString(string: "  "))
+            }
+            text.append(NSAttributedString(
+                string: NSLocalizedString(
+                    "Scan barcodes or try different views",
+                    comment: "Camera hint: barcodes are scanned automatically, photos from any angle work"
+                )
+            ))
+            hintCaption?.attributedText = text
+            hintCaption?.textColor = .white
+            hintCaption?.alpha = 1
+            guard flash else { return }
+            hintCaption?.alpha = 0
+            UIView.animate(withDuration: 0.2) { self.hintCaption?.alpha = 1 }
         }
 
-        private func showHint(for angle: MealCaptureAngle, flash: Bool) {
-            hintView?.angle = angle
-            hintCaption?.text = angle.instruction
-            guard flash else {
-                hintView?.alpha = 0.92
-                hintCaption?.alpha = 1
-                return
+        private enum ToastKind { case pending, success, warning }
+
+        private func showToast(_ text: String, kind: ToastKind) {
+            guard let toast = toastLabel else { return }
+            toastToken += 1
+            let token = toastToken
+            toast.text = text
+            switch kind {
+            case .pending: toast.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            case .success: toast.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.9)
+            case .warning: toast.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.92)
             }
-            hintView?.alpha = 0
-            hintCaption?.alpha = 0
-            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
-                self.hintView?.alpha = 1
-                self.hintCaption?.alpha = 1
-            } completion: { _ in
-                UIView.animate(withDuration: 0.28, delay: 0.85, options: [.curveEaseIn]) {
-                    self.hintView?.alpha = 0.55
-                    self.hintCaption?.alpha = 0.9
+            UIView.animate(withDuration: 0.15) { toast.alpha = 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+                guard let self, token == self.toastToken else { return }
+                UIView.animate(withDuration: 0.3) { self.toastLabel?.alpha = 0 }
+            }
+        }
+
+        func metadataOutput(
+            _: AVCaptureMetadataOutput,
+            didOutput metadataObjects: [AVMetadataObject],
+            from _: AVCaptureConnection
+        ) {
+            guard !didFinish, let onBarcodeScanned else { return }
+            for object in metadataObjects {
+                guard let code = (object as? AVMetadataMachineReadableCodeObject)?.stringValue,
+                      !code.isEmpty,
+                      scannedCodes.insert(code).inserted
+                else { continue }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                showToast(NSLocalizedString("Barcode scanned…", comment: "Camera barcode toast while the product loads"), kind: .pending)
+                onBarcodeScanned(code) { [weak self] outcome in
+                    DispatchQueue.main.async { self?.barcodeResolved(code, outcome: outcome) }
+                }
+            }
+        }
+
+        private func barcodeResolved(_ code: String, outcome: CameraBarcodeOutcome) {
+            switch outcome {
+            case let .added(name):
+                scannedCount += 1
+                refreshChrome()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showToast(
+                    String(format: NSLocalizedString("Added: %@", comment: "Camera barcode toast, product name"), name),
+                    kind: .success
+                )
+            case let .duplicate(name):
+                showToast(
+                    String(format: NSLocalizedString("Already added: %@", comment: "Camera barcode toast, product already attached"), name),
+                    kind: .warning
+                )
+            case .notFound:
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                showToast(
+                    NSLocalizedString("Barcode not found", comment: "Camera barcode toast when the product is unknown"),
+                    kind: .warning
+                )
+                // Let the same code be tried again after a pause.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    self?.scannedCodes.remove(code)
                 }
             }
         }
@@ -448,11 +552,7 @@ extension AIInsights {
             isCapturing = false
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             refreshChrome()
-            if capturedJPEGs.count >= targetCount {
-                finishIfNeeded()
-                return
-            }
-            showHint(for: currentAngle(), flash: true)
+            // Stay open at the photo limit: barcodes can still be scanned, and Done finishes.
         }
 
         private func finishIfNeeded() {
@@ -460,6 +560,33 @@ extension AIInsights {
             didFinish = true
             let photos = capturedJPEGs
             onCapturedBatch?(photos)
+        }
+    }
+
+    /// Small rounded pill for camera confirmations.
+    final class CameraToastLabel: UILabel {
+        private let insets = UIEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            font = .systemFont(ofSize: 14, weight: .semibold)
+            textColor = .white
+            textAlignment = .center
+            numberOfLines = 2
+            layer.cornerRadius = 16
+            layer.masksToBounds = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { nil }
+
+        override func drawText(in rect: CGRect) {
+            super.drawText(in: rect.inset(by: insets))
+        }
+
+        override var intrinsicContentSize: CGSize {
+            let base = super.intrinsicContentSize
+            return CGSize(width: base.width + insets.left + insets.right, height: base.height + insets.top + insets.bottom)
         }
     }
 

@@ -26,9 +26,11 @@ extension AIInsights {
         @State private var origin: Double?
         @State private var live: Double = 1
         @State private var touchTick = 0
+        @State private var armTick = 0
         @State private var stepTick = 0
         @State private var pressed = false
         @State private var touchTravel: CGFloat = 0
+        /// Non-nil from the first touch-down until the finger lifts or a scroll takes the touch.
         @State private var touchStarted: Date?
         @State private var anchorY: CGFloat?
         @State private var latestY: CGFloat?
@@ -62,22 +64,24 @@ extension AIInsights {
                     if !armed { live = newValue }
                 }
                 .onChange(of: fingerDown) { _, down in
-                    if down {
-                        beginHold()
-                    } else {
-                        // A scroll cancellation never calls `onEnded`. Wait one turn so a real
-                        // lift can claim the tap first; if it does not, only reset the control.
-                        let epoch = touchEpoch
-                        Task { @MainActor in
-                            await Task.yield()
-                            guard epoch == touchEpoch else { return }
-                            finishTouch(allowTap: false)
-                        }
+                    guard !down else { return }
+                    // A scroll cancellation never calls `onEnded`. Wait one turn so a real
+                    // lift can claim the tap first; if it does not, only reset the control.
+                    let epoch = touchEpoch
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard epoch == touchEpoch else { return }
+                        finishTouch(allowTap: false)
                     }
                 }
                 .sensoryFeedback(.impact(weight: .light, intensity: 0.55), trigger: touchTick)
+                .sensoryFeedback(.impact(weight: .medium, intensity: 0.9), trigger: armTick)
                 .sensoryFeedback(.selection, trigger: stepTick)
                 .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction {
+                    onTap?()
+                }
                 .accessibilityAdjustableAction { direction in
                     let next: Double
                     switch direction {
@@ -99,6 +103,8 @@ extension AIInsights {
                     state = true
                 }
                 .onChanged { value in
+                    // Touch-down arrives here at once, so a quick tap is never missed.
+                    if touchStarted == nil { beginHold() }
                     latestY = value.location.y
                     touchTravel = max(touchTravel, hypot(value.translation.width, value.translation.height))
                     guard armed, let origin else { return }
@@ -119,12 +125,20 @@ extension AIInsights {
                         onChange(next)
                     }
                 }
-                .onEnded { _ in
+                .onEnded { value in
+                    if touchStarted == nil {
+                        // The touch-down was never seen (a very fast tap). Still honour the tap.
+                        if hypot(value.translation.width, value.translation.height) < 12 {
+                            onTap?()
+                        }
+                        return
+                    }
                     finishTouch(allowTap: true)
                 }
         }
 
-        /// Starts a fresh hold. `LongPressGesture.onChanged` runs at touch-down, so the arm waits on this timer instead.
+        /// Starts a fresh touch. A tap is any release before the hold arms; there is no dead zone.
+        /// After a short delay a light tick says it can be held, and the hold arms the multiplier.
         private func beginHold() {
             holdTask?.cancel()
             touchTravel = 0
@@ -136,10 +150,11 @@ extension AIInsights {
             holdTask = Task { @MainActor in
                 // A light tick shortly after touch-down says the control can be held. No visual hint.
                 try? await Task.sleep(nanoseconds: 140_000_000)
-                guard !Task.isCancelled, fingerDown, touchTravel < 10 else { return }
+                guard !Task.isCancelled, touchStarted != nil, touchTravel < 10 else { return }
                 touchTick += 1
-                try? await Task.sleep(nanoseconds: 210_000_000)
-                guard !Task.isCancelled, fingerDown, touchTravel < 24 else { return }
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                guard !Task.isCancelled, touchStarted != nil, touchTravel < 24 else { return }
+                armTick += 1
                 origin = multiplier
                 live = multiplier
                 anchorY = latestY
@@ -156,7 +171,6 @@ extension AIInsights {
             holdTask = nil
             let travel = touchTravel
             let wasArmed = armed
-            let elapsed = touchStarted.map { Date().timeIntervalSince($0) } ?? 0
             touchEpoch += 1
             touchStarted = nil
             touchTravel = 0
@@ -167,7 +181,7 @@ extension AIInsights {
                 armed = false
                 pressed = false
             }
-            if allowTap, !wasArmed, travel < 12, elapsed < 0.32 {
+            if allowTap, !wasArmed, travel < 12 {
                 onTap?()
             }
         }
