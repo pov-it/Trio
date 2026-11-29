@@ -88,6 +88,10 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var foodFinderLookupMode: AIInsights.FoodFinderLookupMode = .verifiedAgent
     var foodFinderOpenFoodFactsEnabled: Bool = true
     var foodFinderUSDAEnabled: Bool = false
+    /// Albert Heijn lookups. Only used when an Albert Heijn token is set.
+    var foodFinderAHEnabled: Bool = true
+    /// Web search for nutrition pages (supermarket sites and others).
+    var foodFinderWebEnabled: Bool = true
     var foodFinderPreferredSource: AIInsights.FoodSourceID = .openFoodFacts
     var foodFinderDoseGuardEnabled: Bool = true
     var foodFinderDoseGuardSamples: Int = 2
@@ -486,6 +490,14 @@ extension TrioSettings: Decodable {
 
         if let foodFinderUSDAEnabled = try? container.decode(Bool.self, forKey: .foodFinderUSDAEnabled) {
             settings.foodFinderUSDAEnabled = foodFinderUSDAEnabled
+        }
+
+        if let foodFinderAHEnabled = try? container.decode(Bool.self, forKey: .foodFinderAHEnabled) {
+            settings.foodFinderAHEnabled = foodFinderAHEnabled
+        }
+
+        if let foodFinderWebEnabled = try? container.decode(Bool.self, forKey: .foodFinderWebEnabled) {
+            settings.foodFinderWebEnabled = foodFinderWebEnabled
         }
 
         if let foodFinderPreferredSource = try? container.decode(

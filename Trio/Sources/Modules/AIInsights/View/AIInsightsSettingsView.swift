@@ -332,7 +332,7 @@ extension AIInsights {
 
                 Section(
                     header: Text("FoodFinder Providers", comment: "FoodFinder providers settings section header"),
-                    footer: Text("OpenFoodFacts needs no key. USDA FoodData Central can improve fresh ingredient matches when you add your own API key.", comment: "FoodFinder providers settings footer")
+                    footer: Text("Choose which sources FoodFinder may use. OpenFoodFacts needs no key. USDA FoodData Central can improve fresh ingredient matches when you add your own API key. Albert Heijn needs its token. Web search covers other supermarkets like Jumbo.", comment: "FoodFinder providers settings footer")
                 ) {
                     Toggle(isOn: $state.foodFinderOpenFoodFactsEnabled) {
                         Label(String(localized: "OpenFoodFacts", comment: "OpenFoodFacts provider toggle"), systemImage: "checkmark.seal")
@@ -371,6 +371,20 @@ extension AIInsights {
                             .onChange(of: state.foodFinderUSDAAPIKey) {
                                 state.saveFoodFinderUSDAAPIKey()
                             }
+                    }
+
+                    Toggle(isOn: $state.foodFinderWebEnabled) {
+                        Label(String(localized: "Web search (supermarket sites)", comment: "FoodFinder web source toggle"), systemImage: "globe")
+                    }
+                    .onChange(of: state.foodFinderWebEnabled) {
+                        state.saveSettings()
+                    }
+
+                    Toggle(isOn: $state.foodFinderAHEnabled) {
+                        Label(String(localized: "Albert Heijn", comment: "FoodFinder Albert Heijn source toggle"), systemImage: "cart")
+                    }
+                    .onChange(of: state.foodFinderAHEnabled) {
+                        state.saveSettings()
                     }
 
                     // Feature C: Albert Heijn recent-purchase cross-reference.

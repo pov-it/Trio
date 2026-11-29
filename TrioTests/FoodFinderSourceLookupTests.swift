@@ -263,6 +263,61 @@ struct FoodFinderSourceLookupTests {
         #expect(image.width > image.height)
     }
 
+    @Test("One shop is picked for the meal, and a hit from another shop is never the pick")
+    func storeKeepsMealOnOneShop() throws {
+        let store = try #require(AIInsights.FoodFinderStores.detect(in: "two borek from the Jumbo"))
+        #expect(store.key == "jumbo")
+        let item = AIInsights.FoodItem(name: "Borek", portion: "100 g", carbs: 20, fat: 10, protein: 8, fiber: 1, calories: 200)
+        let ah = AIInsights.FoodLookupResult(
+            sourceID: .ah, name: "AH Borek", brand: "AH", portion: "100 g", portionGrams: 100,
+            carbs: 22, fat: 11, protein: 9, fiber: 1, calories: 210,
+            sourceURL: URL(string: "https://www.ah.nl/producten/borek"), verifiedScore: 0.9, imageURL: nil
+        )
+        let web = AIInsights.FoodFinderWebNutritionItem(
+            name: "Borek", carbsPer100g: 21, fatPer100g: 10, proteinPer100g: 8, fiberPer100g: 1, kcalPer100g: 205,
+            sourceURL: URL(string: "https://www.jumbo.com/producten/borek")
+        )
+        let merged = AIInsights.FoodFinderSourceMerge.applying(
+            lookups: [ah], webItems: [web], webCitations: [], to: item, store: store
+        )
+        #expect(merged.source == .web)
+        #expect(merged.sourceURL?.host?.contains("jumbo") == true)
+        // The other shop stays listed, so it can still be chosen.
+        #expect(merged.citations.contains { $0.source == .ah })
+    }
+
+    @Test("Source options list each source once, mark the one in use, and flag a strong outlier")
+    func sourceOptions() {
+        var item = AIInsights.FoodItem(name: "Borek", portion: "100 g", carbs: 21, fat: 10, protein: 8, fiber: 1, calories: 205)
+        item.source = .web
+        item.sourceURL = URL(string: "https://www.jumbo.com/p/1")
+        item.citations = [
+            AIInsights.FoodSourceCitation(
+                id: "a", source: .web, domain: "jumbo.com", url: item.sourceURL, score: 0.9, title: "Borek",
+                carbs: 21, fat: 10, protein: 8, fiber: 1, calories: 205, referenceGrams: 100
+            ),
+            AIInsights.FoodSourceCitation(
+                id: "b", source: .ah, domain: "ah.nl", url: URL(string: "https://www.ah.nl/p/1"), score: 0.8, title: "AH Borek",
+                carbs: 22, fat: 11, protein: 9, fiber: 1, calories: 210, referenceGrams: 100
+            ),
+            AIInsights.FoodSourceCitation(
+                id: "c", source: .openFoodFacts, domain: "world.openfoodfacts.org",
+                url: URL(string: "https://world.openfoodfacts.org/product/1"), score: 0.7, title: "Borek",
+                carbs: 45, fat: 20, protein: 6, fiber: 1, calories: 420, referenceGrams: 100
+            )
+        ]
+        let options = AIInsights.FoodFinderSourceOptions.make(for: item)
+        #expect(options.count == 3)
+        #expect(options.filter(\.isSelected).count == 1)
+        #expect(options.first(where: { $0.citation.source == .openFoodFacts })?.deviates == true)
+        #expect(options.first(where: { $0.citation.source == .ah })?.deviates == false)
+        let chosen = AIInsights.FoodFinderSourceMerge.applyingOption(
+            options.first(where: { $0.citation.source == .ah })!, to: item
+        )
+        #expect(chosen.source == .ah)
+        #expect(chosen.carbs == 22)
+    }
+
     private func jpeg(width: Int, height: Int) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(

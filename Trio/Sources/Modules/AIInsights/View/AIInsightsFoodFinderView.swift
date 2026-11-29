@@ -162,7 +162,9 @@ extension AIInsights {
                 }
             }
             .sheet(item: $selectedSourceItem) { item in
-                FoodSourceDetailSheet(item: item)
+                FoodSourceDetailSheet(item: item) { option in
+                    state.selectSource(option, forItem: item.id)
+                }
             }
             .sheet(item: $editingGramsItem) { item in
                 GramAmountEditor(name: item.name, text: PortionDragTrack.label(item.adjustedCarbs)) { newValue in
@@ -1125,50 +1127,44 @@ extension AIInsights {
             .lineLimit(1)
         }
 
+        /// One small round dot per source found. Tap opens the chooser. The dot of the source in use has a ring,
+        /// and a source far from the rest has an orange rim.
         @ViewBuilder
         private func sourceBadge(for item: FoodItem) -> some View {
-            HStack(spacing: 4) {
-                ForEach(item.displayCitations.prefix(3)) { citation in
-                    Button {
-                        selectedSourceItem = item
-                    } label: {
-                        HStack(spacing: 3) {
-                            FoodSourceBadgeIcon(source: citation.source)
-                            Text(citation.badgeTitle)
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                            if citation.score >= 0.6, citation.source != .aiEstimate {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 8, weight: .bold))
-                            }
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(sourceTint(citation.source).opacity(colorScheme == .dark ? 0.28 : 0.14))
+            let options = FoodFinderSourceOptions.make(for: item)
+            Button {
+                selectedSourceItem = item
+            } label: {
+                HStack(spacing: 6) {
+                    if options.isEmpty {
+                        FoodSourceDotView(
+                            citation: FoodSourceCitation.legacy(from: item),
+                            isSelected: false,
+                            deviates: false,
+                            size: 10
                         )
-                        .foregroundStyle(sourceTint(citation.source))
+                    } else {
+                        ForEach(options.prefix(6)) { option in
+                            FoodSourceDotView(
+                                citation: option.citation,
+                                isSelected: option.isSelected,
+                                deviates: option.deviates,
+                                size: 10
+                            )
+                        }
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(citation.badgeTitle)
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
             }
-        }
-
-        private func sourceTint(_ source: FoodSourceID) -> Color {
-            switch source {
-            case .aiEstimate:
-                return .orange
-            case .openFoodFacts:
-                return .green
-            case .usda:
-                return .blue
-            case .ah:
-                return .cyan
-            case .web:
-                return .indigo
-            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(
+                String(
+                    format: String(localized: "%d sources. Choose which one to use.", comment: "FoodFinder source dots accessibility label"),
+                    max(1, options.count)
+                )
+            )
         }
 
         /// Two-line editable ingredient stat: value (TextField) above a label.
@@ -1892,102 +1888,121 @@ private struct FoodFinderComposerBackground: Shape {
 
 // MARK: - Flow Layout (for example food chips)
 
+/// Lists every source found for an ingredient, one row each: the site, and its numbers on the line below.
+/// Tap a row to use that source. A source far from the rest is flagged.
 private struct FoodSourceDetailSheet: View {
     let item: AIInsights.FoodItem
+    let onSelect: (AIInsights.FoodSourceOption) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
+    private var options: [AIInsights.FoodSourceOption] {
+        AIInsights.FoodFinderSourceOptions.make(for: item)
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 Section {
-                    LabeledContent(String(localized: "Displayed item", comment: "FoodFinder source detail")) {
-                        Text(item.name)
-                            .multilineTextAlignment(.trailing)
+                    if options.isEmpty {
+                        Text(String(
+                            localized: "No source found yet. These numbers are an AI estimate.",
+                            comment: "FoodFinder source chooser empty state"
+                        ))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                     }
-                    if let sourceName = item.sourceName {
-                        LabeledContent(String(localized: "Source match", comment: "FoodFinder source detail")) {
-                            Text(sourceName)
-                                .multilineTextAlignment(.trailing)
-                        }
+                    ForEach(options) { option in
+                        row(option)
                     }
-                    if let brand = item.sourceBrand {
-                        LabeledContent(String(localized: "Brand", comment: "FoodFinder source detail"), value: brand)
-                    }
-                    LabeledContent(String(localized: "Source", comment: "FoodFinder source detail"), value: item.source.localizedTitle)
-                    if item.displayCitations.count > 1 {
-                        ForEach(item.displayCitations) { citation in
-                            Button {
-                                if let url = citation.url { openURL(url) }
-                            } label: {
-                                LabeledContent(citation.badgeTitle) {
-                                    Text(citation.domain)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .disabled(citation.url == nil)
-                        }
-                    }
-                    LabeledContent(String(localized: "Confidence", comment: "FoodFinder source detail")) {
-                        Text(sourceConfidenceText)
-                    }
-                }
-
-                Section(String(localized: "Nutrition", comment: "FoodFinder source nutrition section")) {
-                    LabeledContent(String(localized: "Carbs", comment: "Carbs macro"), value: "\(String(format: "%.0f", item.adjustedCarbs)) g")
-                    LabeledContent(String(localized: "Fat", comment: "Fat macro"), value: "\(String(format: "%.0f", item.adjustedFat)) g")
-                    LabeledContent(String(localized: "Protein", comment: "Protein macro"), value: "\(String(format: "%.0f", item.adjustedProtein)) g")
-                    LabeledContent(String(localized: "Fiber", comment: "Fiber macro"), value: "\(String(format: "%.0f", item.adjustedFiber)) g")
-                    LabeledContent(String(localized: "Calories", comment: "Calories label"), value: "\(String(format: "%.0f", item.adjustedCalories)) kcal")
-                }
-
-                if let url = item.sourceURL {
-                    Section {
-                        Button {
-                            openURL(url)
-                        } label: {
-                            Label(String(localized: "Open source", comment: "Open food source button"), systemImage: "safari")
-                        }
-                    }
-                }
-
-                if !item.alternateMatches.isEmpty {
-                    Section(String(localized: "Other matches", comment: "FoodFinder alternate matches section")) {
-                        ForEach(item.alternateMatches.prefix(5)) { match in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(match.name)
-                                    .font(.subheadline.weight(.semibold))
-                                Text(match.brand ?? match.sourceID.localizedTitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("\(String(format: "%.0f", match.carbs)) g \(String(localized: "carbs", comment: "Carbs lowercase")) - \(match.portion)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 2)
-                        }
+                } header: {
+                    Text(item.name)
+                        .textCase(nil)
+                } footer: {
+                    if !options.isEmpty {
+                        Text(String(
+                            localized: "Tap a source to use its numbers for this ingredient.",
+                            comment: "FoodFinder source chooser footer"
+                        ))
                     }
                 }
             }
-            .navigationTitle(String(localized: "Food source", comment: "FoodFinder source detail title"))
+            .navigationTitle(String(localized: "Sources", comment: "FoodFinder source chooser title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "Done", comment: "Done button")) {
-                        dismiss()
-                    }
+                    Button(String(localized: "Done", comment: "Done button")) { dismiss() }
                 }
             }
         }
+        .presentationDetents([.medium, .large])
     }
 
-    private var sourceConfidenceText: String {
-        guard let score = item.sourceScore else {
-            return item.sourceVerified
-                ? String(localized: "Verified", comment: "FoodFinder verified source")
-                : String(localized: "Estimated", comment: "FoodFinder estimated source")
+    private func row(_ option: AIInsights.FoodSourceOption) -> some View {
+        Button {
+            onSelect(option)
+            dismiss()
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                AIInsights.FoodSourceDotView(citation: option.citation, isSelected: false, deviates: option.deviates, size: 14)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(option.siteName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if option.deviates {
+                            Label(
+                                String(localized: "Differs", comment: "FoodFinder source differs strongly from the others"),
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        }
+                    }
+                    Text(macroLine(option))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                if let url = option.citation.url {
+                    Button {
+                        openURL(url)
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.body)
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(String(localized: "Open source", comment: "Open food source button"))
+                }
+                Image(systemName: option.isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(option.isSelected ? Color.accentColor : Color.secondary.opacity(0.5))
+            }
+            .contentShape(Rectangle())
         }
-        return "\(String(format: "%.0f", score * 100))%"
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(option.isSelected ? AccessibilityTraits([.isButton, .isSelected]) : AccessibilityTraits.isButton)
+    }
+
+    private func macroLine(_ option: AIInsights.FoodSourceOption) -> String {
+        String(
+            format: String(
+                localized: "%@ g carbs · %@ g fat · %@ g protein · %@ kcal",
+                comment: "FoodFinder source chooser macros line"
+            ),
+            Self.number(option.carbs),
+            Self.number(option.fat),
+            Self.number(option.protein),
+            Self.number(option.calories)
+        )
+    }
+
+    private static func number(_ value: Double) -> String {
+        String(format: "%.0f", value)
     }
 }
 

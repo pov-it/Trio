@@ -245,6 +245,58 @@ extension AIInsights {
         }
     }
 
+    /// A small round mark for one source. The colour tells the shop or database; it carries no other meaning.
+    struct FoodSourceDotView: View {
+        let citation: FoodSourceCitation
+        var isSelected: Bool
+        var deviates: Bool
+        var size: CGFloat = 10
+
+        static func color(for citation: FoodSourceCitation) -> Color {
+            switch citation.source {
+            case .aiEstimate:
+                return .orange
+            case .openFoodFacts:
+                return Color(red: 0.13, green: 0.62, blue: 0.30)
+            case .usda:
+                return Color(red: 0.45, green: 0.30, blue: 0.75)
+            case .ah:
+                return Color(red: 0.0, green: 0.60, blue: 0.88)
+            case .web:
+                if let store = FoodFinderStores.store(forDomain: citation.domain) {
+                    switch store.key {
+                    case "jumbo": return Color(red: 0.98, green: 0.78, blue: 0.0)
+                    case "lidl": return Color(red: 0.0, green: 0.30, blue: 0.70)
+                    case "aldi": return Color(red: 0.0, green: 0.20, blue: 0.50)
+                    case "plus": return Color(red: 0.0, green: 0.55, blue: 0.25)
+                    case "picnic": return Color(red: 0.93, green: 0.20, blue: 0.20)
+                    case "dirk": return Color(red: 0.85, green: 0.10, blue: 0.15)
+                    default: break
+                    }
+                }
+                // Other sites: a steady colour per site, so the same site always looks the same.
+                let hash = citation.domain.unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) % 360 }
+                return Color(hue: Double(hash) / 360, saturation: 0.55, brightness: 0.75)
+            }
+        }
+
+        var body: some View {
+            Circle()
+                .fill(Self.color(for: citation))
+                .frame(width: size, height: size)
+                .overlay {
+                    if deviates {
+                        Circle().stroke(Color.orange, lineWidth: 2)
+                            .frame(width: size + 4, height: size + 4)
+                    } else if isSelected {
+                        Circle().stroke(Color.primary.opacity(0.85), lineWidth: 1.5)
+                            .frame(width: size + 5, height: size + 5)
+                    }
+                }
+                .frame(width: size + 6, height: size + 6)
+        }
+    }
+
     struct FoodSourceBadgeIcon: View {
         var source: FoodSourceID
         var size: CGFloat = 14

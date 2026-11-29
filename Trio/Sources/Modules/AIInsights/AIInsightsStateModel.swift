@@ -24,6 +24,8 @@ extension AIInsights {
         var foodFinderLookupMode: FoodFinderLookupMode = .verifiedAgent
         var foodFinderOpenFoodFactsEnabled: Bool = true
         var foodFinderUSDAEnabled: Bool = false
+        var foodFinderAHEnabled: Bool = true
+        var foodFinderWebEnabled: Bool = true
         var foodFinderPreferredSource: FoodSourceID = .openFoodFacts
         var foodFinderDoseGuardEnabled: Bool = true
         var foodFinderDoseGuardSamples: Int = 2
@@ -67,6 +69,8 @@ extension AIInsights {
             foodFinderLookupMode = provider.settings.foodFinderLookupMode
             foodFinderOpenFoodFactsEnabled = provider.settings.foodFinderOpenFoodFactsEnabled
             foodFinderUSDAEnabled = provider.settings.foodFinderUSDAEnabled
+            foodFinderAHEnabled = provider.settings.foodFinderAHEnabled
+            foodFinderWebEnabled = provider.settings.foodFinderWebEnabled
             foodFinderPreferredSource = provider.settings.foodFinderPreferredSource
             foodFinderDoseGuardEnabled = provider.settings.foodFinderDoseGuardEnabled
             foodFinderDoseGuardSamples = min(3, max(1, provider.settings.foodFinderDoseGuardSamples))
@@ -123,6 +127,8 @@ extension AIInsights {
             settings.foodFinderLookupMode = foodFinderLookupMode
             settings.foodFinderOpenFoodFactsEnabled = foodFinderOpenFoodFactsEnabled
             settings.foodFinderUSDAEnabled = foodFinderUSDAEnabled
+            settings.foodFinderAHEnabled = foodFinderAHEnabled
+            settings.foodFinderWebEnabled = foodFinderWebEnabled
             settings.foodFinderPreferredSource = foodFinderPreferredSource
             settings.foodFinderDoseGuardEnabled = foodFinderDoseGuardEnabled
             settings.foodFinderDoseGuardSamples = min(3, max(1, foodFinderDoseGuardSamples))

@@ -13,6 +13,18 @@ extension AIInsights {
         var url: URL?
         var score: Double
         var title: String?
+        /// Nutrition this source reports, for `referenceGrams` of the food (as is when that is nil). Lets the user
+        /// compare sources and pick one. Nil on older saves and on links that came without numbers.
+        var carbs: Double? = nil
+        var fat: Double? = nil
+        var protein: Double? = nil
+        var fiber: Double? = nil
+        var calories: Double? = nil
+        var referenceGrams: Double? = nil
+
+        var hasMacros: Bool {
+            carbs != nil && calories != nil
+        }
 
         var badgeTitle: String {
             switch source {
@@ -221,7 +233,9 @@ extension AIInsights {
             }
         }
 
-        static func prompt(for items: [FoodItem]) -> String {
+        /// `store` is a supermarket already known from the user's text; otherwise `inferStore` asks the model to
+        /// name it from the photos and the foods, so the whole meal uses that one shop's numbers.
+        static func prompt(for items: [FoodItem], store: FoodFinderStore? = nil, inferStore: Bool = false) -> String {
             let lines = items.map { item -> String in
                 let brand = item.sourceBrand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let portion = item.portion
@@ -230,13 +244,111 @@ extension AIInsights {
                 }
                 return "- \(brand) \(item.name) (\(portion))"
             }.joined(separator: "\n")
+            var storeLine = ""
+            if let store {
+                storeLine = "These foods were bought at \(store.name). For every food, use the product page on "
+                    + "\(store.domains.first ?? store.name) when that shop sells it, and another site only when it does not. "
+            } else if inferStore {
+                storeLine = "If the photos or the foods show which supermarket the products come from (packaging, logo, bag, receipt), "
+                    + "name it in \"store\" and use that supermarket's own website for every food when it lists it. "
+                    + "Leave \"store\" empty when you are not sure. "
+            }
             return """
             Find published nutrition facts for each food below. Use web search and open the pages that state the numbers. \
             Any website is fine. Do not invent values when a page does not give them. \
-            Return ONLY JSON: {"items":[{"name":"","carbs_100g":0,"fat_100g":0,"protein_100g":0,"fiber_100g":0,"kcal_100g":0,"source_url":""}]}
+            \(storeLine)You may return the same food more than once, each time from a different website (at most three sites per food), \
+            so the numbers can be compared. \
+            Return ONLY JSON: {"store":"","items":[{"name":"","carbs_100g":0,"fat_100g":0,"protein_100g":0,"fiber_100g":0,"kcal_100g":0,"source_url":""}]}
             Foods:
             \(lines)
             """
+        }
+
+        /// The supermarket the model named, if any.
+        static func store(from text: String) -> String? {
+            guard let fragment = jsonFragment(in: text),
+                  let data = fragment.data(using: .utf8),
+                  let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let raw = (object["store"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
+            else { return nil }
+            return raw
+        }
+    }
+
+    /// A supermarket chain, used to keep one meal on one shop's numbers.
+    struct FoodFinderStore: Equatable, Sendable {
+        var key: String
+        var name: String
+        /// Words that name the shop in text, lowercased.
+        var aliases: [String]
+        var domains: [String]
+
+        func matches(domain: String) -> Bool {
+            let host = domain.lowercased()
+            return domains.contains { host == $0 || host.hasSuffix("." + $0) }
+        }
+    }
+
+    enum FoodFinderStores {
+        static let all: [FoodFinderStore] = [
+            FoodFinderStore(key: "ah", name: "Albert Heijn", aliases: ["albert heijn", "ah", "ah nl", "appie"], domains: ["ah.nl"]),
+            FoodFinderStore(key: "jumbo", name: "Jumbo", aliases: ["jumbo"], domains: ["jumbo.com"]),
+            FoodFinderStore(key: "lidl", name: "Lidl", aliases: ["lidl"], domains: ["lidl.nl", "lidl.be", "lidl.com"]),
+            FoodFinderStore(key: "aldi", name: "Aldi", aliases: ["aldi"], domains: ["aldi.nl", "aldi.be"]),
+            FoodFinderStore(key: "plus", name: "Plus", aliases: ["plus supermarkt", "plus nl"], domains: ["plus.nl"]),
+            FoodFinderStore(key: "dirk", name: "Dirk", aliases: ["dirk van den broek", "dirk nl"], domains: ["dirk.nl"]),
+            FoodFinderStore(key: "picnic", name: "Picnic", aliases: ["picnic"], domains: ["picnic.app"]),
+            FoodFinderStore(key: "coop", name: "Coop", aliases: ["coop supermarkt", "coop nl"], domains: ["coop.nl"]),
+            FoodFinderStore(key: "spar", name: "Spar", aliases: ["spar"], domains: ["spar.nl"]),
+            FoodFinderStore(key: "hoogvliet", name: "Hoogvliet", aliases: ["hoogvliet"], domains: ["hoogvliet.com"]),
+            FoodFinderStore(key: "vomar", name: "Vomar", aliases: ["vomar"], domains: ["vomar.nl"]),
+            FoodFinderStore(key: "ekoplaza", name: "Ekoplaza", aliases: ["ekoplaza"], domains: ["ekoplaza.nl"]),
+            FoodFinderStore(key: "delhaize", name: "Delhaize", aliases: ["delhaize"], domains: ["delhaize.be"]),
+            FoodFinderStore(key: "colruyt", name: "Colruyt", aliases: ["colruyt"], domains: ["colruyt.be"])
+        ]
+
+        private static func normalized(_ text: String) -> String {
+            let mapped = text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " }
+            return " " + String(mapped).split(separator: " ").joined(separator: " ") + " "
+        }
+
+        /// The shop named first in `text`, matching whole words only.
+        static func detect(in text: String?) -> FoodFinderStore? {
+            guard let text, !text.isEmpty else { return nil }
+            let haystack = normalized(text)
+            var best: (store: FoodFinderStore, position: Int)?
+            for store in all {
+                for alias in store.aliases {
+                    guard let range = haystack.range(of: " " + alias + " ") else { continue }
+                    let position = haystack.distance(from: haystack.startIndex, to: range.lowerBound)
+                    if best == nil || position < best!.position {
+                        best = (store, position)
+                    }
+                }
+            }
+            return best?.store
+        }
+
+        static func store(forDomain domain: String) -> FoodFinderStore? {
+            all.first { $0.matches(domain: domain) }
+        }
+
+        /// Whether a lookup came from a different shop than `store`. Such a hit stays visible but is never the pick.
+        static func isOtherStore(_ lookup: FoodLookupResult, than store: FoodFinderStore) -> Bool {
+            if lookup.sourceID == .ah { return store.key != "ah" }
+            if let found = detect(in: lookup.brand), found.key != store.key { return true }
+            if let url = lookup.sourceURL, let found = self.store(forDomain: FoodFinderGrounding.domain(of: url)), found.key != store.key {
+                return true
+            }
+            return false
+        }
+
+        static func matches(_ lookup: FoodLookupResult, store: FoodFinderStore) -> Bool {
+            if lookup.sourceID == .ah { return store.key == "ah" }
+            if let found = detect(in: lookup.brand), found.key == store.key { return true }
+            if let url = lookup.sourceURL, store.matches(domain: FoodFinderGrounding.domain(of: url)) { return true }
+            return false
         }
     }
 
@@ -326,18 +438,27 @@ extension AIInsights {
     }
 
     /// Applies database and web hits onto one estimated item. A weak name match keeps the estimate and only adds a link.
+    /// With a known `store`, that shop's numbers win, and a hit from a different shop stays listed but is not picked.
     enum FoodFinderSourceMerge {
         static func applying(
             lookups: [FoodLookupResult],
             webItems: [FoodFinderWebNutritionItem],
             webCitations: [FoodFinderGrounding.Citation],
-            to item: FoodItem
+            to item: FoodItem,
+            store: FoodFinderStore? = nil
         ) -> FoodItem {
             var updated = item
             let ranked = lookups
+                .filter { match in
+                    guard let store else { return true }
+                    return !FoodFinderStores.isOtherStore(match, than: store)
+                }
                 .map { match -> (FoodLookupResult, Double) in
                     let identity = confirmsBarcode(item, match) ? 1 : FoodFinderNameMatch.score(item.name, match.name)
-                    let verified = confirmsBarcode(item, match) ? max(match.verifiedScore, 0.92) : match.verifiedScore
+                    var verified = confirmsBarcode(item, match) ? max(match.verifiedScore, 0.92) : match.verifiedScore
+                    if let store, FoodFinderStores.matches(match, store: store) {
+                        verified = min(0.98, verified + 0.12)
+                    }
                     return (match, verified * identity)
                 }
                 .filter { $0.1 >= 0.52 }
@@ -354,32 +475,51 @@ extension AIInsights {
                 updated.citations = FoodFinderSourceMerge.inserting(citation(from: match), into: updated.citations)
             }
 
-            if let web = bestWebItem(for: item, in: webItems),
-               let grams = FoodFinderPortions.grams(in: item.portion),
-               grams > 0
-            {
+            if let grams = FoodFinderPortions.grams(in: item.portion), grams > 0 {
                 let scale = grams / 100
-                let nameScore = FoodFinderNameMatch.score(item.name, web.name)
-                if nameScore >= 0.34, web.carbsPer100g > 0 || web.kcalPer100g > 0 {
+                var bestWeb: (citation: FoodSourceCitation, web: FoodFinderWebNutritionItem)?
+                for web in webItems {
+                    let nameScore = FoodFinderNameMatch.score(item.name, web.name)
+                    guard nameScore >= 0.34, web.carbsPer100g > 0 || web.kcalPer100g > 0 else { continue }
+                    let domain = web.sourceURL.map { FoodFinderGrounding.badgeDomain(url: $0, title: web.name) } ?? web.name
+                    var score = min(0.9, 0.55 + nameScore * 0.35)
+                    var eligible = true
+                    if let store, let host = web.sourceURL.map({ FoodFinderGrounding.domain(of: $0) }) {
+                        if store.matches(domain: host) {
+                            score = min(0.97, score + 0.2)
+                        } else if FoodFinderStores.store(forDomain: host) != nil {
+                            eligible = false
+                        }
+                    }
                     let citation = FoodSourceCitation(
                         id: web.sourceURL?.absoluteString ?? "web-\(web.name)",
                         source: .web,
-                        domain: web.sourceURL.map { FoodFinderGrounding.badgeDomain(url: $0, title: web.name) } ?? web.name,
+                        domain: domain,
                         url: web.sourceURL,
-                        score: min(0.9, 0.55 + nameScore * 0.35),
-                        title: web.name
+                        score: score,
+                        title: web.name,
+                        carbs: web.carbsPer100g * scale,
+                        fat: web.fatPer100g * scale,
+                        protein: web.proteinPer100g * scale,
+                        fiber: web.fiberPer100g * scale,
+                        calories: web.kcalPer100g * scale,
+                        referenceGrams: grams
                     )
-                    if (updated.sourceScore ?? 0) < citation.score {
-                        updated.carbs = web.carbsPer100g * scale
-                        updated.fat = web.fatPer100g * scale
-                        updated.protein = web.proteinPer100g * scale
-                        updated.fiber = web.fiberPer100g * scale
-                        updated.calories = web.kcalPer100g * scale
-                        updated.basisUnit = .gram
-                        updated.basisAmount = grams
-                        updated = applyingPrimary(citation, to: updated)
-                    }
                     updated.citations = inserting(citation, into: updated.citations)
+                    if eligible, bestWeb == nil || citation.score > bestWeb!.citation.score {
+                        bestWeb = (citation, web)
+                    }
+                }
+                if let bestWeb, (updated.sourceScore ?? 0) < bestWeb.citation.score {
+                    let web = bestWeb.web
+                    updated.carbs = web.carbsPer100g * scale
+                    updated.fat = web.fatPer100g * scale
+                    updated.protein = web.proteinPer100g * scale
+                    updated.fiber = web.fiberPer100g * scale
+                    updated.calories = web.kcalPer100g * scale
+                    updated.basisUnit = .gram
+                    updated.basisAmount = grams
+                    updated = applyingPrimary(bestWeb.citation, to: updated)
                 }
             }
 
@@ -403,6 +543,42 @@ extension AIInsights {
             if updated.citations.isEmpty, updated.source != .aiEstimate {
                 updated.citations = [FoodSourceCitation.legacy(from: updated)]
             }
+            return updated
+        }
+
+        // MARK: Choosing a source
+
+        /// Whether `citation` is the source the item's numbers currently come from.
+        static func isPrimary(_ citation: FoodSourceCitation, of item: FoodItem) -> Bool {
+            if let itemURL = item.sourceURL, let url = citation.url { return itemURL == url }
+            return citation.source == item.source && (item.sourceName == nil || citation.title == item.sourceName)
+        }
+
+        /// Makes sure the source the numbers now come from keeps them, so the user can switch back to it.
+        static func snapshotPrimaryMacros(of item: FoodItem) -> FoodItem {
+            guard item.source != .aiEstimate else { return item }
+            var updated = item
+            var citations = updated.citations.isEmpty ? [FoodSourceCitation.legacy(from: item)] : updated.citations
+            if let index = citations.firstIndex(where: { isPrimary($0, of: item) }), !citations[index].hasMacros {
+                citations[index].carbs = item.carbs
+                citations[index].fat = item.fat
+                citations[index].protein = item.protein
+                citations[index].fiber = item.fiber
+                citations[index].calories = item.calories
+                citations[index].referenceGrams = FoodFinderPortions.grams(in: item.portion)
+            }
+            updated.citations = citations
+            return updated
+        }
+
+        /// The item with the numbers of the chosen source.
+        static func applyingOption(_ option: FoodSourceOption, to item: FoodItem) -> FoodItem {
+            var updated = applyingPrimary(option.citation, to: snapshotPrimaryMacros(of: item))
+            updated.carbs = option.carbs
+            updated.fat = option.fat
+            updated.protein = option.protein
+            updated.fiber = option.fiber
+            updated.calories = option.calories
             return updated
         }
 
@@ -445,7 +621,13 @@ extension AIInsights {
                 domain: domain,
                 url: lookup.sourceURL,
                 score: lookup.verifiedScore,
-                title: lookup.name
+                title: lookup.name,
+                carbs: lookup.carbs,
+                fat: lookup.fat,
+                protein: lookup.protein,
+                fiber: lookup.fiber,
+                calories: lookup.calories,
+                referenceGrams: lookup.portionGrams
             )
         }
 
@@ -456,9 +638,18 @@ extension AIInsights {
         static func inserting(_ citation: FoodSourceCitation, into citations: [FoodSourceCitation]) -> [FoodSourceCitation] {
             var copy = citations
             if let index = copy.firstIndex(where: { $0.id == citation.id || ($0.url != nil && $0.url == citation.url) }) {
-                if citation.score > copy[index].score {
-                    copy[index] = citation
+                let existing = copy[index]
+                var kept = citation.score > existing.score ? citation : existing
+                let other = citation.score > existing.score ? existing : citation
+                if !kept.hasMacros, other.hasMacros {
+                    kept.carbs = other.carbs
+                    kept.fat = other.fat
+                    kept.protein = other.protein
+                    kept.fiber = other.fiber
+                    kept.calories = other.calories
+                    kept.referenceGrams = other.referenceGrams
                 }
+                copy[index] = kept
             } else {
                 copy.append(citation)
             }
@@ -488,6 +679,94 @@ extension AIInsights {
             webItems.max { lhs, rhs in
                 FoodFinderNameMatch.score(item.name, lhs.name) < FoodFinderNameMatch.score(item.name, rhs.name)
             }
+        }
+    }
+
+    /// One source of an ingredient as the source chooser lists it: the site, and its numbers for the eaten portion.
+    struct FoodSourceOption: Identifiable, Equatable, Sendable {
+        var citation: FoodSourceCitation
+        var carbs: Double
+        var fat: Double
+        var protein: Double
+        var fiber: Double
+        var calories: Double
+        var isSelected: Bool
+        /// Far from the other sources. Shown as a hint, never hidden.
+        var deviates: Bool
+
+        var id: String { citation.id }
+
+        var siteName: String {
+            switch citation.source {
+            case .web:
+                return citation.domain.isEmpty ? citation.source.localizedTitle : citation.domain
+            case .aiEstimate, .openFoodFacts, .usda, .ah:
+                return citation.source.localizedTitle
+            }
+        }
+    }
+
+    enum FoodFinderSourceOptions {
+        /// Every source with numbers, best score first, for the item's current portion (before the portion multiplier).
+        static func make(for item: FoodItem) -> [FoodSourceOption] {
+            let itemGrams = FoodFinderPortions.grams(in: item.portion)
+            var options: [FoodSourceOption] = []
+            var selectedAssigned = false
+            for citation in item.displayCitations {
+                let primary = !selectedAssigned && FoodFinderSourceMerge.isPrimary(citation, of: item)
+                if primary { selectedAssigned = true }
+                if primary {
+                    options.append(FoodSourceOption(
+                        citation: citation,
+                        carbs: item.carbs,
+                        fat: item.fat,
+                        protein: item.protein,
+                        fiber: item.fiber,
+                        calories: item.calories,
+                        isSelected: true,
+                        deviates: false
+                    ))
+                    continue
+                }
+                guard citation.hasMacros, let carbs = citation.carbs, let calories = citation.calories else { continue }
+                var scale = 1.0
+                if let itemGrams, let reference = citation.referenceGrams, reference > 0 {
+                    scale = itemGrams / reference
+                }
+                options.append(FoodSourceOption(
+                    citation: citation,
+                    carbs: carbs * scale,
+                    fat: (citation.fat ?? 0) * scale,
+                    protein: (citation.protein ?? 0) * scale,
+                    fiber: (citation.fiber ?? 0) * scale,
+                    calories: calories * scale,
+                    isSelected: false,
+                    deviates: false
+                ))
+            }
+            markDeviations(&options)
+            return options
+        }
+
+        /// A source deviates when carbs or calories are far from the median of all the other sources.
+        static func markDeviations(_ options: inout [FoodSourceOption]) {
+            guard options.count >= 3 else { return }
+            let snapshot = options
+            for index in options.indices {
+                let others = snapshot.indices.filter { $0 != index }.map { snapshot[$0] }
+                let carbMedian = median(others.map(\.carbs))
+                let kcalMedian = median(others.map(\.calories))
+                let carbOff = abs(snapshot[index].carbs - carbMedian) >= max(4, 0.4 * carbMedian)
+                let kcalOff = abs(snapshot[index].calories - kcalMedian) >= max(50, 0.4 * kcalMedian)
+                options[index].deviates = carbOff || kcalOff
+            }
+        }
+
+        private static func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted()
+            guard !sorted.isEmpty else { return 0 }
+            let mid = sorted.count / 2
+            return sorted.count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
         }
     }
 

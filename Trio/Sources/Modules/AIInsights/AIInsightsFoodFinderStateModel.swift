@@ -399,6 +399,8 @@ extension AIInsights {
         var foodFinderLookupMode: FoodFinderLookupMode = .verifiedAgent
         var foodFinderOpenFoodFactsEnabled: Bool = true
         var foodFinderUSDAEnabled: Bool = false
+        var foodFinderAHEnabled: Bool = true
+        var foodFinderWebEnabled: Bool = true
         var foodFinderPreferredSource: FoodSourceID = .openFoodFacts
         var foodFinderUSDAAPIKey: String = ""
         /// Bearer token for the Albert Heijn nutrition endpoint
@@ -431,14 +433,12 @@ extension AIInsights {
             return AIProvider.geminiGenerateContentURL(model: modelID)
         }
 
-        @ObservationIgnored private let speechRecognizer = SFSpeechRecognizer(locale: Locale.current)
-        @ObservationIgnored private let audioEngine = AVAudioEngine()
-        @ObservationIgnored private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-        @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
-        @ObservationIgnored private var hasAudioTap = false
-        @ObservationIgnored private var aiAudioRecorder: AVAudioRecorder?
-        @ObservationIgnored private var aiDictationAudioURL: URL?
-        @ObservationIgnored private var isUsingAIDictation = false
+        @ObservationIgnored private var liveDictation: AIInsights.LiveDictationSession?
+        /// The prompt text before dictation started; the transcript is added after it.
+        @ObservationIgnored private var dictationBaseText = ""
+        /// What dictation last wrote into the prompt. A different prompt means the user typed meanwhile.
+        @ObservationIgnored private var dictationWrittenText: String?
+        @ObservationIgnored private var dictationUserEdited = false
         @ObservationIgnored private var enrichmentTask: Task<Void, Never>?
 
         private struct ParsedFoodAnalysis: Sendable {
@@ -492,6 +492,8 @@ extension AIInsights {
             foodFinderLookupMode = provider.settings.foodFinderLookupMode
             foodFinderOpenFoodFactsEnabled = provider.settings.foodFinderOpenFoodFactsEnabled
             foodFinderUSDAEnabled = provider.settings.foodFinderUSDAEnabled
+            foodFinderAHEnabled = provider.settings.foodFinderAHEnabled
+            foodFinderWebEnabled = provider.settings.foodFinderWebEnabled
             foodFinderPreferredSource = provider.settings.foodFinderPreferredSource
             foodFinderDoseGuardEnabled = provider.settings.foodFinderDoseGuardEnabled
             foodFinderDoseGuardSamples = min(3, max(1, provider.settings.foodFinderDoseGuardSamples))
@@ -1173,12 +1175,12 @@ extension AIInsights {
             if foodFinderPreferredSource == .usda, foodFinderUSDAEnabled, !foodFinderUSDAAPIKey.isEmpty {
                 sources.append(.usda)
             }
-            if foodFinderPreferredSource == .ah, !foodFinderAHTokenTrimmed.isEmpty {
+            if foodFinderPreferredSource == .ah, isAHLookupActive {
                 sources.append(.ah)
             }
             // When a token is present, always query Albert Heijn (even when it
             // isn't the preferred source) so a purchase-history match can win on score.
-            if !foodFinderAHTokenTrimmed.isEmpty, !sources.contains(.ah) {
+            if isAHLookupActive, !sources.contains(.ah) {
                 sources.append(.ah)
             }
             if foodFinderOpenFoodFactsEnabled, !sources.contains(.openFoodFacts) {
@@ -1188,6 +1190,10 @@ extension AIInsights {
                 sources.append(.usda)
             }
             return sources
+        }
+
+        private var isAHLookupActive: Bool {
+            foodFinderAHEnabled && !foodFinderAHTokenTrimmed.isEmpty
         }
 
         private var foodFinderAHTokenTrimmed: String {
@@ -1742,6 +1748,20 @@ extension AIInsights {
             }
         }
 
+        /// The user picked which source an ingredient's numbers come from.
+        @MainActor
+        func selectSource(_ option: FoodSourceOption, forItem itemID: UUID) {
+            guard var result = currentResult,
+                  let index = result.items.firstIndex(where: { $0.id == itemID })
+            else { return }
+            result.items[index] = FoodFinderSourceMerge.applyingOption(option, to: result.items[index])
+            storeUpdatedResult(result)
+            if let frequentIndex = frequentMeals.firstIndex(where: { $0.id == result.id }) {
+                frequentMeals[frequentIndex] = result
+                saveFrequentMeals()
+            }
+        }
+
         private func storeUpdatedResult(_ result: FoodAnalysisResult) {
             var result = result
             rescaleCarbEstimateBounds(&result)
@@ -2248,10 +2268,20 @@ extension AIInsights {
             let targets = snapshot.items.filter { $0.source == .aiEstimate || $0.citations.isEmpty }
             guard !targets.isEmpty else { return }
 
-            async let web = webNutrition(for: targets)
+            // One supermarket for the whole meal: named in the text or on a product, else read from the photos.
+            var storeParts: [String?] = [snapshot.mealDescription, snapshot.mealName]
+            for item in snapshot.items {
+                storeParts.append(item.name)
+                storeParts.append(item.sourceBrand)
+            }
+            let storeText = storeParts.compactMap { $0 }.joined(separator: " ")
+            let textStore = FoodFinderStores.detect(in: storeText)
+
+            async let web = webNutrition(for: targets, store: textStore, images: images)
             async let barcodes = barcodeLookups(in: images)
             let webResult = await web
             let barcodeResults = await barcodes
+            let mealStore = textStore ?? FoodFinderStores.detect(in: webResult.store)
 
             var enrichedByID: [UUID: FoodItem] = [:]
             await withTaskGroup(of: (UUID, FoodItem).self) { group in
@@ -2269,7 +2299,8 @@ extension AIInsights {
                                 lookups: lookups,
                                 webItems: webResult.items,
                                 webCitations: webResult.citations,
-                                to: item
+                                to: item,
+                                store: mealStore
                             )
                         }
                         return (item.id, merged)
@@ -2310,9 +2341,13 @@ extension AIInsights {
         }
 
         private func webNutrition(
-            for items: [FoodItem]
-        ) async -> (items: [FoodFinderWebNutritionItem], citations: [FoodFinderGrounding.Citation]) {
-            guard providerType == .google, !items.isEmpty else { return ([], []) }
+            for items: [FoodItem],
+            store: FoodFinderStore?,
+            images: [Data]
+        ) async -> (items: [FoodFinderWebNutritionItem], citations: [FoodFinderGrounding.Citation], store: String?) {
+            guard foodFinderWebEnabled, providerType == .google, !items.isEmpty else { return ([], [], nil) }
+            // Photos let the model read a store name from packaging or a bag, so the whole meal uses one shop.
+            let photos = store == nil ? images.prefix(3).map { FoodFinderImagePrep.jpegData(from: $0) } : []
             let request = AIServiceAdapter.AIRequest(
                 model: foodFinderModel,
                 messages: [
@@ -2320,14 +2355,17 @@ extension AIInsights {
                         role: .system,
                         content: "You look up published nutrition facts. Reply with JSON only. Never give insulin advice."
                     ),
-                    AIServiceAdapter.ChatMessagePayload(role: .user, content: FoodFinderWebNutrition.prompt(for: items))
+                    AIServiceAdapter.ChatMessagePayload(
+                        role: .user,
+                        content: FoodFinderWebNutrition.prompt(for: items, store: store, inferStore: store == nil)
+                    )
                 ],
                 temperature: 0,
                 topP: nil,
                 topK: nil,
                 maxTokens: 2048,
-                imageData: nil,
-                additionalImageData: [],
+                imageData: photos.first,
+                additionalImageData: Array(photos.dropFirst()),
                 responseFormat: nil,
                 disableThinking: true,
                 timeout: 20
@@ -2336,9 +2374,13 @@ extension AIInsights {
                 let response = try await FoodFinderSignpost.measure("FoodFinder.webGrounding") {
                     try await sendFoodFinder(request, geminiGrounding: true, urlContext: true)
                 }
-                return (FoodFinderWebNutrition.items(from: response.text), response.groundingCitations)
+                return (
+                    FoodFinderWebNutrition.items(from: response.text),
+                    response.groundingCitations,
+                    FoodFinderWebNutrition.store(from: response.text)
+                )
             } catch {
-                return ([], [])
+                return ([], [], nil)
             }
         }
 
@@ -2531,184 +2573,121 @@ extension AIInsights {
 
         // MARK: - Dictation
 
+        /// Live dictation: Apple's on-device speech puts the text in the prompt while the user talks. On stop, one
+        /// pass over the whole recording replaces the live text with a coherent version.
         @MainActor
         func toggleDictation() {
             guard !isTranscribingDictation else { return }
-            isDictating ? stopDictation() : startDictation()
+            if isDictating {
+                stopDictation()
+            } else {
+                startDictation()
+            }
         }
 
         @MainActor
         func stopDictation() {
-            if isUsingAIDictation {
-                stopAIDictationRecording()
-                return
-            }
-
-            let preservedText = foodDescription
-            audioEngine.stop()
-            recognitionRequest?.endAudio()
-            recognitionTask?.cancel()
-            if hasAudioTap {
-                audioEngine.inputNode.removeTap(onBus: 0)
-                hasAudioTap = false
-            }
-            recognitionRequest = nil
-            recognitionTask = nil
-            if foodDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               !preservedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                foodDescription = preservedText
-            }
+            guard isDictating, let session = liveDictation else { return }
             isDictating = false
+            isTranscribingDictation = true
+            Task { @MainActor in
+                await finishDictation(session)
+            }
         }
 
         @MainActor
         private func startDictation() {
-            if aiDictationEnabled, !effectiveDictationAPIKey.isEmpty {
-                startAIDictationRecording()
-                return
+            guard !isDictating, liveDictation == nil else { return }
+            let session = AIInsights.LiveDictationSession()
+            liveDictation = session
+            dictationBaseText = foodDescription
+            dictationWrittenText = nil
+            dictationUserEdited = false
+            session.onText = { [weak self] transcript in
+                self?.applyLiveDictation(transcript)
             }
-            startAppleDictation()
-        }
-
-        @MainActor
-        private func startAppleDictation() {
-            SFSpeechRecognizer.requestAuthorization { [weak self] status in
-                Task { @MainActor in
-                    guard let self else { return }
-                    guard status == .authorized else {
-                        self.errorMessage = String(localized: "Speech recognition permission is required for dictation.", comment: "Speech permission error")
-                        return
-                    }
-                    self.beginSpeechRecognition()
-                }
-            }
-        }
-
-        @MainActor
-        private func beginSpeechRecognition() {
-            stopDictation()
-
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.shouldReportPartialResults = true
-            recognitionRequest = request
-
-            let inputNode = audioEngine.inputNode
-            let format = inputNode.outputFormat(forBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                request.append(buffer)
-            }
-            hasAudioTap = true
-
-            recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if let result {
-                        self.foodDescription = result.bestTranscription.formattedString
-                    }
-                    if error != nil || result?.isFinal == true {
-                        self.stopDictation()
-                    }
-                }
-            }
-
-            do {
-                try AVAudioSession.sharedInstance().setCategory(.record, mode: .measurement, options: .duckOthers)
-                try AVAudioSession.sharedInstance().setActive(true, options: .notifyOthersOnDeactivation)
-                try audioEngine.start()
-                isDictating = true
-            } catch {
-                errorMessage = String(localized: "Could not start dictation: \(error.localizedDescription)", comment: "Dictation error")
-                stopDictation()
-            }
-        }
-
-        @MainActor
-        private func startAIDictationRecording() {
-            AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-                Task { @MainActor in
-                    guard let self else { return }
-                    guard granted else {
-                        self.errorMessage = String(localized: "Microphone permission is required for dictation.", comment: "Microphone permission error")
-                        return
-                    }
-                    self.beginAIDictationRecording()
-                }
-            }
-        }
-
-        @MainActor
-        private func beginAIDictationRecording() {
-            stopDictation()
-
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("foodfinder-dictation-\(UUID().uuidString).m4a")
-            let settings: [String: Any] = [
-                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-                AVSampleRateKey: 44_100,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
-            ]
-
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.duckOthers, .defaultToSpeaker])
-                try session.setActive(true, options: .notifyOthersOnDeactivation)
-                let recorder = try AVAudioRecorder(url: url, settings: settings)
-                recorder.prepareToRecord()
-                recorder.record()
-                aiAudioRecorder = recorder
-                aiDictationAudioURL = url
-                isUsingAIDictation = true
-                isDictating = true
-            } catch {
-                errorMessage = String(localized: "Could not start AI dictation: \(error.localizedDescription)", comment: "AI dictation start error")
-                startAppleDictation()
-            }
-        }
-
-        @MainActor
-        private func stopAIDictationRecording() {
-            aiAudioRecorder?.stop()
-            aiAudioRecorder = nil
-            isDictating = false
-            isUsingAIDictation = false
-            guard let url = aiDictationAudioURL else { return }
-            aiDictationAudioURL = nil
+            // Preparing can take a moment the first time, while the speech model is made ready.
             isTranscribingDictation = true
-
-            Task {
-                await transcribeAIDictationAudio(from: url)
+            errorMessage = nil
+            Task { @MainActor in
+                let started = await session.start()
+                isTranscribingDictation = false
+                if started {
+                    isDictating = true
+                } else {
+                    liveDictation = nil
+                    errorMessage = session.failureMessage
+                        ?? String(localized: "Could not start dictation.", comment: "Dictation error")
+                }
             }
         }
 
         @MainActor
-        private func transcribeAIDictationAudio(from url: URL) async {
+        private func composedDictationText(_ transcript: String) -> String {
+            let base = dictationBaseText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let spoken = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if base.isEmpty { return spoken }
+            if spoken.isEmpty { return dictationBaseText }
+            return base + " " + spoken
+        }
+
+        @MainActor
+        private func applyLiveDictation(_ transcript: String) {
+            if let written = dictationWrittenText, foodDescription != written {
+                // The user typed while dictating; do not overwrite it.
+                dictationUserEdited = true
+            }
+            guard !dictationUserEdited else { return }
+            let composed = composedDictationText(transcript)
+            dictationWrittenText = composed
+            foodDescription = composed
+        }
+
+        @MainActor
+        private func finishDictation(_ session: AIInsights.LiveDictationSession) async {
+            let url = await session.stop()
+            let live = session.latestTranscript
             defer {
                 isTranscribingDictation = false
-                try? FileManager.default.removeItem(at: url)
+                liveDictation = nil
+                if let url { try? FileManager.default.removeItem(at: url) }
             }
+            guard let url else { return }
 
-            do {
-                let audioData = try Data(contentsOf: url)
-                let transcript = try await AIServiceAdapter.transcribeAudio(
+            guard let full = await fullDictationTranscript(of: url)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !full.isEmpty
+            else { return }
+
+            if let written = dictationWrittenText, foodDescription != written { dictationUserEdited = true }
+            guard !dictationUserEdited else { return }
+            // Keep the live text if the full pass came back much shorter, which would mean it lost speech.
+            let liveCount = live.trimmingCharacters(in: .whitespacesAndNewlines).count
+            if liveCount > 40, full.count * 2 < liveCount { return }
+            foodDescription = composedDictationText(full)
+        }
+
+        /// One pass over the whole clip. Uses the AI dictation provider when the user turned that on in
+        /// the settings and the clip is small enough to send, otherwise Apple's on-device speech.
+        @MainActor
+        private func fullDictationTranscript(of url: URL) async -> String? {
+            if aiDictationEnabled, !effectiveDictationAPIKey.isEmpty,
+               let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int), size < 18_000_000,
+               let audioData = try? Data(contentsOf: url)
+            {
+                if let transcript = try? await AIServiceAdapter.transcribeAudio(
                     audioData: audioData,
-                    mimeType: "audio/mp4",
+                    mimeType: "audio/wav",
                     provider: effectiveDictationProviderType,
                     model: effectiveDictationModel,
                     baseURL: effectiveDictationBaseURL,
                     apiKey: effectiveDictationAPIKey,
                     languageHint: Locale.preferredLanguages.first ?? Locale.current.identifier
-                )
-                appendDictationTranscript(transcript)
-            } catch {
-                do {
-                    let fallback = try await transcribeWithAppleSpeechFile(url)
-                    appendDictationTranscript(fallback)
-                } catch {
-                    errorMessage = String(localized: "Could not transcribe dictation: \(error.localizedDescription)", comment: "Dictation transcription error")
+                ), !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return transcript
                 }
             }
+            return try? await AIInsights.DictationFileTranscriber.transcribe(fileAt: url)
         }
 
         private var effectiveDictationProviderType: AIProvider {
@@ -2729,49 +2708,6 @@ extension AIInsights {
             guard aiDictationUsesSeparateProvider else { return apiKey }
             let separateKey = aiDictationAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
             return separateKey.isEmpty ? apiKey : separateKey
-        }
-
-        @MainActor
-        private func appendDictationTranscript(_ transcript: String) {
-            let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty else { return }
-
-            let existing = foodDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            foodDescription = existing.isEmpty ? cleaned : "\(existing) \(cleaned)"
-        }
-
-        private func transcribeWithAppleSpeechFile(_ url: URL) async throws -> String {
-            try await requestAppleSpeechAuthorization()
-            return try await withCheckedThrowingContinuation { continuation in
-                guard let recognizer = speechRecognizer else {
-                    continuation.resume(throwing: AIServiceAdapter.AIError.parsingError("Speech recognizer is unavailable"))
-                    return
-                }
-                let request = SFSpeechURLRecognitionRequest(url: url)
-                request.shouldReportPartialResults = false
-                var didResume = false
-                recognizer.recognitionTask(with: request) { result, error in
-                    if let result, result.isFinal, !didResume {
-                        didResume = true
-                        continuation.resume(returning: result.bestTranscription.formattedString)
-                    } else if let error, !didResume {
-                        didResume = true
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-        }
-
-        private func requestAppleSpeechAuthorization() async throws {
-            try await withCheckedThrowingContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { status in
-                    if status == .authorized {
-                        continuation.resume()
-                    } else {
-                        continuation.resume(throwing: AIServiceAdapter.AIError.parsingError("Speech recognition permission is required"))
-                    }
-                }
-            }
         }
 
         // MARK: - Parsing Helpers

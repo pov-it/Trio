@@ -45,6 +45,7 @@
 		AABBCC00000000000000C0FB /* TreatmentsStateModel+FoodFinderMealEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0FB /* TreatmentsStateModel+FoodFinderMealEvent.swift */; };
 		A1F00D01000000000000C0E1 /* AIInsights_FoodFinderOnDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00D01000000000000B0E1 /* AIInsights_FoodFinderOnDevice.swift */; };
 		A1FF0D02000000000000C101 /* AIInsights_FoodFinderLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1FF0D02000000000000B101 /* AIInsights_FoodFinderLookup.swift */; };
+		A1FF0D02000000000000C1A9 /* AIInsights_LiveDictation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1FF0D02000000000000B1A9 /* AIInsights_LiveDictation.swift */; };
 		A1FF0D02000000000000C102 /* AIInsights_MealDetailChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1FF0D02000000000000B102 /* AIInsights_MealDetailChrome.swift */; };
 		A1FF0D02000000000000C103 /* FoodFinderSourceLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1FF0D02000000000000B103 /* FoodFinderSourceLookupTests.swift */; };
 		A1F00D01000000000000C0E2 /* FoodFinderPhotoRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F00D01000000000000B0E2 /* FoodFinderPhotoRouteTests.swift */; };
@@ -1205,6 +1206,7 @@
 		AABBCC00000000000000B0FB /* TreatmentsStateModel+FoodFinderMealEvent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TreatmentsStateModel+FoodFinderMealEvent.swift"; sourceTree = "<group>"; };
 		A1F00D01000000000000B0E1 /* AIInsights_FoodFinderOnDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_FoodFinderOnDevice.swift; sourceTree = SOURCE_ROOT; };
 		A1FF0D02000000000000B101 /* AIInsights_FoodFinderLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_FoodFinderLookup.swift; sourceTree = SOURCE_ROOT; };
+		A1FF0D02000000000000B1A9 /* AIInsights_LiveDictation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_LiveDictation.swift; sourceTree = SOURCE_ROOT; };
 		A1FF0D02000000000000B102 /* AIInsights_MealDetailChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/View/AIInsights_MealDetailChrome.swift; sourceTree = SOURCE_ROOT; };
 		A1FF0D02000000000000B103 /* FoodFinderSourceLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodFinderSourceLookupTests.swift; sourceTree = "<group>"; };
 		A1F00D01000000000000B0E2 /* FoodFinderPhotoRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodFinderPhotoRouteTests.swift; sourceTree = "<group>"; };
@@ -4981,6 +4983,7 @@
 				A7B8C9D0E1F2A3B4C5D6E7F8 /* AIInsights_AIServiceAdapter.swift */,
 				A1F00D01000000000000B0E1 /* AIInsights_FoodFinderOnDevice.swift */,
 				A1FF0D02000000000000B101 /* AIInsights_FoodFinderLookup.swift */,
+				A1FF0D02000000000000B1A9 /* AIInsights_LiveDictation.swift */,
 				AABBCC00000000000000B0B9 /* AIInsights_AlcoholTracker.swift */,
 				AF6617AE4D486199D4B4BFA3 /* AIInsights_BackgroundMonitor.swift */,
 				AABBCC00000000000000B0B6 /* AIInsights_CaffeineTracker.swift */,
@@ -5450,6 +5453,7 @@
 				B8C9D0E1F2A3B4C5D6E7F8A9 /* AIInsights_AIServiceAdapter.swift in Sources */,
 				A1F00D01000000000000C0E1 /* AIInsights_FoodFinderOnDevice.swift in Sources */,
 				A1FF0D02000000000000C101 /* AIInsights_FoodFinderLookup.swift in Sources */,
+				A1FF0D02000000000000C1A9 /* AIInsights_LiveDictation.swift in Sources */,
 				A1FF0D02000000000000C102 /* AIInsights_MealDetailChrome.swift in Sources */,
 				AABBCC00000000000000C0CA /* AIInsightsAlcoholLogView.swift in Sources */,
 				AABBCC00000000000000C0C9 /* AIInsights_AlcoholTracker.swift in Sources */,
