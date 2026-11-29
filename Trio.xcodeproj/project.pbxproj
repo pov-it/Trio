@@ -10,6 +10,7 @@
 		AABBCC00000000000000C0F4 /* AIInsights_MealGalleryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F4 /* AIInsights_MealGalleryModels.swift */; };
 		AABBCC00000000000000C0F5 /* AIInsights_MealCompanionShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F5 /* AIInsights_MealCompanionShare.swift */; };
 		CA08000000000000000010C2 /* MealGalleryShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA08000000000000000010C1 /* MealGalleryShareTests.swift */; };
+		CA08000000000000000010E2 /* MealGalleryExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA08000000000000000010E1 /* MealGalleryExportTests.swift */; };
 		B8C9D0E1F2A3B4C5D6E7F8A9 /* AIInsights_AIServiceAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7B8C9D0E1F2A3B4C5D6E7F8 /* AIInsights_AIServiceAdapter.swift */; };
 		AABBCC00000000000000C0CA /* AIInsightsAlcoholLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0BA /* AIInsightsAlcoholLogView.swift */; };
 		AABBCC00000000000000C0C9 /* AIInsights_AlcoholTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0B9 /* AIInsights_AlcoholTracker.swift */; };
@@ -31,6 +32,7 @@
 		AABBCC00000000000000C0CD /* AIInsights_PeriodicRecap.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0BD /* AIInsights_PeriodicRecap.swift */; };
 		AABBCC00000000000000C0F1 /* AIInsights_RecapNotifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F1 /* AIInsights_RecapNotifier.swift */; };
 		AABBCC00000000000000C0F2 /* AIInsights_MealGalleryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F2 /* AIInsights_MealGalleryStore.swift */; };
+		AABBCC00000000000000C112 /* AIInsights_MealGalleryExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B112 /* AIInsights_MealGalleryExport.swift */; };
 		AABBCC00000000000000C0F6 /* AIInsights_PostMealSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F6 /* AIInsights_PostMealSummary.swift */; };
 		AABBCC00000000000000C0F7 /* AIInsights_MealEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F7 /* AIInsights_MealEvent.swift */; };
 		AABBCC00000000000000C0F8 /* AIInsights_MealEventStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F8 /* AIInsights_MealEventStore.swift */; };
@@ -1173,6 +1175,7 @@
 		AABBCC00000000000000B0R1 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = Trio/Sources/Modules/AIInsights/README.md; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0R2 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = Trio/Sources/Modules/AutoPresets/README.md; sourceTree = SOURCE_ROOT; };
 		CA08000000000000000010C1 /* MealGalleryShareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealGalleryShareTests.swift; sourceTree = "<group>"; };
+		CA08000000000000000010E1 /* MealGalleryExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealGalleryExportTests.swift; sourceTree = "<group>"; };
 		A7B8C9D0E1F2A3B4C5D6E7F8 /* AIInsights_AIServiceAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_AIServiceAdapter.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0BA /* AIInsightsAlcoholLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/View/AIInsightsAlcoholLogView.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0B9 /* AIInsights_AlcoholTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_AlcoholTracker.swift; sourceTree = SOURCE_ROOT; };
@@ -1194,6 +1197,7 @@
 		AABBCC00000000000000B0BD /* AIInsights_PeriodicRecap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_PeriodicRecap.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0F1 /* AIInsights_RecapNotifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_RecapNotifier.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0F2 /* AIInsights_MealGalleryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealGalleryStore.swift; sourceTree = SOURCE_ROOT; };
+		AABBCC00000000000000B112 /* AIInsights_MealGalleryExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealGalleryExport.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0F6 /* AIInsights_PostMealSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_PostMealSummary.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0F7 /* AIInsights_MealEvent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealEvent.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0F8 /* AIInsights_MealEventStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealEventStore.swift; sourceTree = SOURCE_ROOT; };
@@ -3334,6 +3338,7 @@
 				CEE9A65D2BBC9F6500EB5194 /* CalibrationsTests.swift */,
 				CA02000000000000000010C1 /* DeliveryLimitsSyncTests.swift */,
 				CA08000000000000000010C1 /* MealGalleryShareTests.swift */,
+				CA08000000000000000010E1 /* MealGalleryExportTests.swift */,
 				A1F00D01000000000000B0E2 /* FoodFinderPhotoRouteTests.swift */,
 				A1FF0D02000000000000B103 /* FoodFinderSourceLookupTests.swift */,
 				CA07000000000000000010C1 /* TelemetrySendGateTests.swift */,
@@ -5005,6 +5010,7 @@
 				AABBCC00000000000000B0FE /* AIInsights_MealResponseSummary.swift */,
 				AABBCC00000000000000B0F4 /* AIInsights_MealGalleryModels.swift */,
 				AABBCC00000000000000B0F2 /* AIInsights_MealGalleryStore.swift */,
+				AABBCC00000000000000B112 /* AIInsights_MealGalleryExport.swift */,
 				AABBCC00000000000000B0F6 /* AIInsights_PostMealSummary.swift */,
 				AABBCC00000000000000B0BD /* AIInsights_PeriodicRecap.swift */,
 				AABBCC00000000000000B0F1 /* AIInsights_RecapNotifier.swift */,
@@ -5481,6 +5487,7 @@
 				AABBCC00000000000000C0CD /* AIInsights_PeriodicRecap.swift in Sources */,
 				AABBCC00000000000000C0F1 /* AIInsights_RecapNotifier.swift in Sources */,
 				AABBCC00000000000000C0F2 /* AIInsights_MealGalleryStore.swift in Sources */,
+				AABBCC00000000000000C112 /* AIInsights_MealGalleryExport.swift in Sources */,
 				AABBCC00000000000000C0F6 /* AIInsights_PostMealSummary.swift in Sources */,
 				AABBCC00000000000000C0F4 /* AIInsights_MealGalleryModels.swift in Sources */,
 				AABBCC00000000000000C0F7 /* AIInsights_MealEvent.swift in Sources */,
@@ -6292,6 +6299,7 @@
 				CEE9A65E2BBC9F6500EB5194 /* CalibrationsTests.swift in Sources */,
 				CA02000000000000000010C2 /* DeliveryLimitsSyncTests.swift in Sources */,
 				CA08000000000000000010C2 /* MealGalleryShareTests.swift in Sources */,
+				CA08000000000000000010E2 /* MealGalleryExportTests.swift in Sources */,
 				A1F00D01000000000000C0E2 /* FoodFinderPhotoRouteTests.swift in Sources */,
 				A1FF0D02000000000000C103 /* FoodFinderSourceLookupTests.swift in Sources */,
 				CA07000000000000000010C2 /* TelemetrySendGateTests.swift in Sources */,

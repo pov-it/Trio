@@ -93,6 +93,8 @@ extension AIInsights {
             var tags: [String]
             var mealSlot: MealSlot
             var items: [GalleryFoodSnapshot]
+            /// Whole-meal portion if it was stored with the analysis; nil on older entries.
+            var mealPortionMultiplier: Double?
 
             init(
                 id: UUID,
@@ -106,7 +108,8 @@ extension AIInsights {
                 totalCalories: Double = 0,
                 tags: [String] = [],
                 mealSlot: MealSlot? = nil,
-                items: [GalleryFoodSnapshot] = []
+                items: [GalleryFoodSnapshot] = [],
+                mealPortionMultiplier: Double? = nil
             ) {
                 self.id = id
                 self.date = date
@@ -120,6 +123,7 @@ extension AIInsights {
                 self.tags = MealGalleryStore.normalizedTags(tags)
                 self.mealSlot = mealSlot ?? MealSlot.from(date: date)
                 self.items = items
+                self.mealPortionMultiplier = mealPortionMultiplier
             }
 
             enum CodingKeys: String, CodingKey {
@@ -135,6 +139,7 @@ extension AIInsights {
                 case tags
                 case mealSlot
                 case items
+                case mealPortionMultiplier
             }
 
             init(from decoder: Decoder) throws {
@@ -154,6 +159,13 @@ extension AIInsights {
                 mealSlot = container.lossyDecode(MealSlot.self, forKey: .mealSlot) ?? MealSlot.from(date: date)
                 let storedItems = (try? container.decodeIfPresent([LossySnapshot].self, forKey: .items)) ?? nil
                 items = storedItems?.compactMap(\.value) ?? []
+                if let storedMultiplier = container.lossyNumber(forKey: .mealPortionMultiplier),
+                   storedMultiplier.isFinite, storedMultiplier > 0
+                {
+                    mealPortionMultiplier = storedMultiplier
+                } else {
+                    mealPortionMultiplier = nil
+                }
             }
 
             private struct LossyString: Decodable {
@@ -400,6 +412,7 @@ extension AIInsights {
                 let totalCalories: Double
                 let items: [GalleryFoodSnapshot]
                 let imageData: Data
+                let mealPortionMultiplier: Double?
             }
 
             let candidates: [Candidate] = results.aiInsightsUniqued(by: \.id).compactMap { result in
@@ -414,7 +427,8 @@ extension AIInsights {
                     totalFiber: result.totalFiber,
                     totalCalories: result.totalCalories,
                     items: result.items.map { GalleryFoodSnapshot(item: $0) },
-                    imageData: imageData
+                    imageData: imageData,
+                    mealPortionMultiplier: result.mealPortionMultiplier
                 )
             }
             guard !candidates.isEmpty else { return }
@@ -452,6 +466,9 @@ extension AIInsights {
                             if !candidate.items.isEmpty {
                                 existing.items = candidate.items
                             }
+                            if existing.mealPortionMultiplier == nil, candidate.mealPortionMultiplier != nil {
+                                existing.mealPortionMultiplier = candidate.mealPortionMultiplier
+                            }
                             index[existingIndex] = existing
                             didChange = true
                         }
@@ -476,7 +493,8 @@ extension AIInsights {
                         totalProtein: candidate.totalProtein,
                         totalFiber: candidate.totalFiber,
                         totalCalories: candidate.totalCalories,
-                        items: candidate.items
+                        items: candidate.items,
+                        mealPortionMultiplier: candidate.mealPortionMultiplier
                     )
                     index.append(item)
                     didChange = true

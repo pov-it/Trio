@@ -73,6 +73,7 @@ extension AIInsights {
         @AppStorage("ai_foodfinder_saved_meals_expanded") private var savedExpanded = false
         @State private var showFilters = false
         @State private var showShareSettings = false
+        @State private var showExportSheet = false
         @State private var shareEnabled = MealCompanionPublisher.shared.isShareEnabled
         @State private var folderNames: [String] = []
         @State private var folderAssignments: [String: [String]] = [:]
@@ -333,6 +334,9 @@ extension AIInsights {
             .sheet(isPresented: $showShareSettings) {
                 CompanionShareSettingsSheet(isEnabled: $shareEnabled)
             }
+            .sheet(isPresented: $showExportSheet) {
+                MealGalleryExportSheet()
+            }
             .alert(
                 String(localized: "New folder", comment: "FoodFinder new saved-meal folder alert title"),
                 isPresented: $isAddingFolder
@@ -430,6 +434,14 @@ extension AIInsights {
                             Label(
                                 String(localized: "New folder", comment: "FoodFinder new saved-meal folder alert title"),
                                 systemImage: "folder.badge.plus"
+                            )
+                        }
+                        Button {
+                            showExportSheet = true
+                        } label: {
+                            Label(
+                                String(localized: "Export meals", comment: "FoodFinder export meals action"),
+                                systemImage: "square.and.arrow.up"
                             )
                         }
                         Button {

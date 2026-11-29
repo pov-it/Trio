@@ -1,0 +1,764 @@
+//
+//  AIInsights_MealGalleryExport.swift
+//  Trio
+//
+//  Builds a thesis-friendly ZIP of the local FoodFinder meal gallery and
+//  related saved/recent meals, then hands it to the system share sheet.
+//  Only fields that already exist in the on-device store are exported.
+//  Glucose, insulin, tokens and personal display names are never included.
+//
+
+import Foundation
+import SwiftUI
+
+extension AIInsights {
+    enum MealGalleryExport {
+        static let schemaVersion = 1
+        static let usageCountsKey = "ai_foodfinder_meal_usage"
+        static let frequentMealsKey = "ai_foodfinder_frequent"
+        static let recentMealsKey = "ai_foodfinder_recent"
+
+        struct Options: Sendable {
+            var includePhotos: Bool
+            var timeZone: TimeZone
+            var now: Date
+
+            init(
+                includePhotos: Bool,
+                timeZone: TimeZone = .current,
+                now: Date = Date()
+            ) {
+                self.includePhotos = includePhotos
+                self.timeZone = timeZone
+                self.now = now
+            }
+        }
+
+        struct File: Sendable {
+            let url: URL
+            let mealCount: Int
+            let photoCount: Int
+        }
+
+        /// Collects local meals and writes `meals.json`, `meals.csv` and optional
+        /// `photos/` into a ZIP in the temporary directory.
+        static func makeZip(
+            options: Options,
+            store: MealGalleryStore = .shared,
+            defaults: UserDefaults = .standard
+        ) throws -> File {
+            let meals = collectMeals(store: store, defaults: defaults)
+            return try writeZip(meals: meals, store: store, options: options)
+        }
+
+        // MARK: - Collect
+
+        static func collectMeals(
+            store: MealGalleryStore,
+            defaults: UserDefaults
+        ) -> [ExportMeal] {
+            let usage = usageCounts(from: defaults)
+            let bolusedIDs = bolusedFoodResultIDs()
+            let gallery = store.loadIndex()
+            var seen = Set(gallery.map(\.id))
+            var meals: [ExportMeal] = gallery.map { item in
+                makeMeal(
+                    from: item,
+                    origin: "gallery",
+                    usage: usage,
+                    bolusedIDs: bolusedIDs
+                )
+            }
+
+            let extras = loadPersistedResults(key: frequentMealsKey, defaults: defaults)
+                + loadPersistedResults(key: recentMealsKey, defaults: defaults)
+            for result in extras where !seen.contains(result.id) {
+                seen.insert(result.id)
+                let origin = originLabel(for: result, frequentKey: frequentMealsKey, defaults: defaults)
+                meals.append(
+                    makeMeal(
+                        from: result,
+                        origin: origin,
+                        usage: usage,
+                        bolusedIDs: bolusedIDs
+                    )
+                )
+            }
+
+            return meals.sorted { $0.timestampDate > $1.timestampDate }
+        }
+
+        private static func originLabel(
+            for result: FoodAnalysisResult,
+            frequentKey: String,
+            defaults: UserDefaults
+        ) -> String {
+            let frequent = loadPersistedResults(key: frequentKey, defaults: defaults)
+            return frequent.contains(where: { $0.id == result.id }) ? "saved" : "recent"
+        }
+
+        static func usageCounts(from defaults: UserDefaults) -> [String: Int] {
+            (defaults.dictionary(forKey: usageCountsKey) as? [String: Int]) ?? [:]
+        }
+
+        static func usageCount(_ name: String?, in counts: [String: Int]) -> Int {
+            let key = (name ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard !key.isEmpty else { return 0 }
+            return counts[key] ?? 0
+        }
+
+        /// True when a FoodFinder meal event was saved from the bolus calculator
+        /// for this analysis id. Only the id is used; therapy values are ignored.
+        static func bolusedFoodResultIDs(
+            load: () throws -> [UUID] = {
+                try MealEventStore.applicationSupport().load().events.compactMap(\.meal.foodResultID)
+            }
+        ) -> Set<UUID> {
+            (try? load()).map(Set.init) ?? []
+        }
+
+        private static func loadPersistedResults(key: String, defaults: UserDefaults) -> [FoodAnalysisResult] {
+            LossyJSONList.load(FoodAnalysisResult.self, forKey: key, defaults: defaults) ?? []
+        }
+
+        // MARK: - Row mapping
+
+        static func makeMeal(
+            from item: MealGalleryStore.GalleryItem,
+            origin: String,
+            usage: [String: Int],
+            bolusedIDs: Set<UUID>
+        ) -> ExportMeal {
+            let exportItems = item.items.map(ExportItem.init(snapshot:))
+            return ExportMeal(
+                id: item.id,
+                timestampDate: item.date,
+                title: emptyToNil(item.mealName),
+                description: nil,
+                carbs: item.totalCarbs,
+                fat: item.totalFat,
+                protein: item.totalProtein,
+                fiber: item.totalFiber,
+                kcal: item.totalCalories,
+                portionMultiplier: item.mealPortionMultiplier,
+                tags: item.tags,
+                mealSlot: item.mealSlot.rawValue,
+                bolused: bolusedIDs.contains(item.id),
+                savedMealUsageCount: usageCount(item.mealName, in: usage),
+                photoFilename: nil,
+                hasPhotoCandidate: true,
+                thumbnailFilename: item.thumbnailFilename,
+                origin: origin,
+                items: exportItems
+            )
+        }
+
+        static func makeMeal(
+            from result: FoodAnalysisResult,
+            origin: String,
+            usage: [String: Int],
+            bolusedIDs: Set<UUID>
+        ) -> ExportMeal {
+            ExportMeal(
+                id: result.id,
+                timestampDate: result.timestamp,
+                title: emptyToNil(result.mealName),
+                description: {
+                    let d = emptyToNil(result.mealDescription)
+                    let n = emptyToNil(result.mealName)
+                    return d != n ? d : nil
+                }(),
+                carbs: result.totalCarbs,
+                fat: result.totalFat,
+                protein: result.totalProtein,
+                fiber: result.totalFiber,
+                kcal: result.totalCalories,
+                portionMultiplier: result.mealPortionMultiplier,
+                tags: [],
+                mealSlot: MealSlot.from(date: result.timestamp).rawValue,
+                bolused: bolusedIDs.contains(result.id),
+                savedMealUsageCount: usageCount(result.mealName ?? result.mealDescription, in: usage),
+                photoFilename: nil,
+                hasPhotoCandidate: result.imageData != nil,
+                thumbnailFilename: "\(result.id.uuidString).jpg",
+                origin: origin,
+                inlinePhoto: result.imageData,
+                items: result.items.map(ExportItem.init(item:))
+            )
+        }
+
+        private static func emptyToNil(_ value: String?) -> String? {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        // MARK: - Encode + ZIP
+
+        static func writeZip(
+            meals: [ExportMeal],
+            store: MealGalleryStore,
+            options: Options
+        ) throws -> File {
+            var rows = meals
+            var photoFiles: [(name: String, data: Data)] = []
+            if options.includePhotos {
+                for index in rows.indices {
+                    if let data = rows[index].inlinePhoto, !data.isEmpty {
+                        let name = "photos/\(rows[index].id.uuidString).jpg"
+                        rows[index].photoFilename = name
+                        photoFiles.append((name, data))
+                    } else if let data = photoData(for: rows[index], store: store) {
+                        let name = "photos/\(rows[index].id.uuidString).jpg"
+                        rows[index].photoFilename = name
+                        photoFiles.append((name, data))
+                    }
+                }
+            }
+
+            let document = ExportDocument(
+                schemaVersion: schemaVersion,
+                exportedAt: formatTimestamp(options.now, timeZone: options.timeZone),
+                meals: rows.map { $0.encoded(timeZone: options.timeZone) }
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let json = try encoder.encode(document)
+            let csv = csvData(rows: rows, timeZone: options.timeZone)
+
+            let stamp = fileStamp(options.now, timeZone: options.timeZone)
+            let zipURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FoodFinder-meals-\(stamp).zip", isDirectory: false)
+            if FileManager.default.fileExists(atPath: zipURL.path) {
+                try FileManager.default.removeItem(at: zipURL)
+            }
+
+            var entries: [(String, Data)] = [
+                ("meals.json", json),
+                ("meals.csv", csv)
+            ]
+            entries.append(contentsOf: photoFiles)
+            try ZipStore.write(entries: entries, to: zipURL)
+            return File(url: zipURL, mealCount: rows.count, photoCount: photoFiles.count)
+        }
+
+        static func photoData(for meal: ExportMeal, store: MealGalleryStore) -> Data? {
+            if let hd = store.photoData(forMealID: meal.id), !hd.isEmpty {
+                return hd
+            }
+            if let thumb = store.thumbnailData(forMealID: meal.id), !thumb.isEmpty {
+                return thumb
+            }
+            if let name = meal.thumbnailFilename, !name.isEmpty {
+                let item = MealGalleryStore.GalleryItem(
+                    id: meal.id,
+                    date: meal.timestampDate,
+                    mealName: meal.title,
+                    totalCarbs: meal.carbs,
+                    thumbnailFilename: name
+                )
+                return store.thumbnailData(for: item)
+            }
+            return nil
+        }
+
+        static func formatTimestamp(_ date: Date, timeZone: TimeZone) -> String {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withColonSeparatorInTimeZone]
+            formatter.timeZone = timeZone
+            return formatter.string(from: date)
+        }
+
+        private static func fileStamp(_ date: Date, timeZone: TimeZone) -> String {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let p = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+            return String(
+                format: "%04d%02d%02d-%02d%02d",
+                p.year ?? 0, p.month ?? 0, p.day ?? 0, p.hour ?? 0, p.minute ?? 0
+            )
+        }
+
+        static func csvData(rows: [ExportMeal], timeZone: TimeZone) -> Data {
+            let header = [
+                "id",
+                "timestamp",
+                "title",
+                "description",
+                "carbs",
+                "fat",
+                "protein",
+                "kcal",
+                "fiber",
+                "portion_multiplier",
+                "sources",
+                "bolused",
+                "saved_meal_usage_count",
+                "photo_filename",
+                "origin",
+                "meal_slot",
+                "schema_version"
+            ]
+            var lines = [header.joined(separator: ",")]
+            for meal in rows {
+                let encoded = meal.encoded(timeZone: timeZone)
+                let sources = encoded.items
+                    .flatMap(\.sources)
+                    .map(\.label)
+                var uniqueSources: [String] = []
+                for label in sources where !uniqueSources.contains(label) {
+                    uniqueSources.append(label)
+                }
+                let fields: [String] = [
+                    csvEscape(encoded.id),
+                    csvEscape(encoded.timestamp),
+                    csvEscape(encoded.title ?? ""),
+                    csvEscape(encoded.description ?? ""),
+                    csvNumber(encoded.carbs),
+                    csvNumber(encoded.fat),
+                    csvNumber(encoded.protein),
+                    csvNumber(encoded.kcal),
+                    encoded.fiber.map(csvNumber) ?? "",
+                    encoded.portionMultiplier.map(csvNumber) ?? "",
+                    csvEscape(uniqueSources.joined(separator: ";")),
+                    encoded.bolused ? "true" : "false",
+                    String(encoded.savedMealUsageCount),
+                    csvEscape(encoded.photoFilename ?? ""),
+                    csvEscape(encoded.origin),
+                    csvEscape(encoded.mealSlot ?? ""),
+                    String(schemaVersion)
+                ]
+                lines.append(fields.joined(separator: ","))
+            }
+            let text = lines.joined(separator: "\n") + "\n"
+            return Data(text.utf8)
+        }
+
+        static func csvEscape(_ value: String) -> String {
+            if value.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" || $0 == "\r" }) {
+                return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }
+            return value
+        }
+
+        static func csvNumber(_ value: Double) -> String {
+            if value.isFinite, value.rounded() == value {
+                return String(Int(value))
+            }
+            return String(value)
+        }
+    }
+
+    // MARK: - Export types
+
+    struct ExportMeal {
+        var id: UUID
+        var timestampDate: Date
+        var title: String?
+        var description: String?
+        var carbs: Double
+        var fat: Double
+        var protein: Double
+        var fiber: Double
+        var kcal: Double
+        var portionMultiplier: Double?
+        var tags: [String]
+        var mealSlot: String?
+        var bolused: Bool
+        var savedMealUsageCount: Int
+        var photoFilename: String?
+        var hasPhotoCandidate: Bool
+        var thumbnailFilename: String?
+        var origin: String
+        var inlinePhoto: Data? = nil
+        var items: [ExportItem]
+
+        func encoded(timeZone: TimeZone) -> EncodedMeal {
+            EncodedMeal(
+                id: id.uuidString,
+                timestamp: MealGalleryExport.formatTimestamp(timestampDate, timeZone: timeZone),
+                title: title,
+                description: description,
+                carbs: carbs,
+                fat: fat,
+                protein: protein,
+                fiber: fiber,
+                kcal: kcal,
+                portionMultiplier: portionMultiplier,
+                tags: tags,
+                mealSlot: mealSlot,
+                bolused: bolused,
+                savedMealUsageCount: savedMealUsageCount,
+                photoFilename: photoFilename,
+                origin: origin,
+                items: items.map(\.encoded)
+            )
+        }
+    }
+
+    struct ExportItem {
+        var name: String
+        var portion: String
+        var portionMultiplier: Double
+        var carbs: Double
+        var fat: Double
+        var protein: Double
+        var fiber: Double
+        var calories: Double
+        var barcode: String?
+        var sources: [ExportSource]
+
+        init(snapshot: GalleryFoodSnapshot) {
+            name = snapshot.name
+            portion = snapshot.portion
+            portionMultiplier = snapshot.portionMultiplier
+            carbs = snapshot.carbs
+            fat = snapshot.fat
+            protein = snapshot.protein
+            fiber = snapshot.fiber
+            calories = snapshot.calories
+            barcode = snapshot.barcode
+            sources = ExportSource.list(source: snapshot.source, citations: snapshot.citations)
+        }
+
+        init(item: FoodItem) {
+            name = item.name
+            portion = item.portion
+            portionMultiplier = item.portionMultiplier
+            carbs = item.carbs
+            fat = item.fat
+            protein = item.protein
+            fiber = item.fiber
+            calories = item.calories
+            barcode = item.barcode
+            sources = ExportSource.list(source: item.source, citations: item.displayCitations)
+        }
+
+        var encoded: EncodedItem {
+            EncodedItem(
+                name: name,
+                portion: portion,
+                portionMultiplier: portionMultiplier,
+                carbs: carbs,
+                fat: fat,
+                protein: protein,
+                fiber: fiber,
+                calories: calories,
+                barcode: barcode,
+                sources: sources
+            )
+        }
+    }
+
+    struct ExportSource: Encodable {
+        var id: String
+        var label: String
+        var carbs: Double?
+        var fat: Double?
+        var protein: Double?
+        var fiber: Double?
+        var kcal: Double?
+        var referenceGrams: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case id, label, carbs, fat, protein, fiber, kcal
+            case referenceGrams = "reference_grams"
+        }
+
+        static func list(source: FoodSourceID?, citations: [FoodSourceCitation]) -> [ExportSource] {
+            if !citations.isEmpty {
+                return citations.map { ExportSource($0) }
+            }
+            if let source {
+                return [ExportSource(source: source)]
+            }
+            return []
+        }
+
+        init(_ citation: FoodSourceCitation) {
+            id = citation.source.rawValue
+            label = citation.badgeTitle
+            carbs = citation.carbs
+            fat = citation.fat
+            protein = citation.protein
+            fiber = citation.fiber
+            kcal = citation.calories
+            referenceGrams = citation.referenceGrams
+        }
+
+        init(source: FoodSourceID) {
+            id = source.rawValue
+            label = source.shortTitle
+            carbs = nil
+            fat = nil
+            protein = nil
+            fiber = nil
+            kcal = nil
+            referenceGrams = nil
+        }
+    }
+
+    struct ExportDocument: Encodable {
+        var schemaVersion: Int
+        var exportedAt: String
+        var meals: [EncodedMeal]
+
+        enum CodingKeys: String, CodingKey {
+            case schemaVersion = "schema_version"
+            case exportedAt = "exported_at"
+            case meals
+        }
+    }
+
+    struct EncodedMeal: Encodable {
+        var id: String
+        var timestamp: String
+        var title: String?
+        var description: String?
+        var carbs: Double
+        var fat: Double
+        var protein: Double
+        var fiber: Double
+        var kcal: Double
+        var portionMultiplier: Double?
+        var tags: [String]
+        var mealSlot: String?
+        var bolused: Bool
+        var savedMealUsageCount: Int
+        var photoFilename: String?
+        var origin: String
+        var items: [EncodedItem]
+
+        enum CodingKeys: String, CodingKey {
+            case id, timestamp, title, description, carbs, fat, protein, fiber, kcal, tags, bolused, origin, items
+            case portionMultiplier = "portion_multiplier"
+            case mealSlot = "meal_slot"
+            case savedMealUsageCount = "saved_meal_usage_count"
+            case photoFilename = "photo_filename"
+        }
+    }
+
+    struct EncodedItem: Encodable {
+        var name: String
+        var portion: String
+        var portionMultiplier: Double
+        var carbs: Double
+        var fat: Double
+        var protein: Double
+        var fiber: Double
+        var calories: Double
+        var barcode: String?
+        var sources: [ExportSource]
+
+        enum CodingKeys: String, CodingKey {
+            case name, portion, carbs, fat, protein, fiber, calories, barcode, sources
+            case portionMultiplier = "portion_multiplier"
+        }
+    }
+
+    // MARK: - ZIP (store method)
+
+    enum ZipStore {
+        static func write(entries: [(String, Data)], to url: URL) throws {
+            var data = Data()
+            var central = Data()
+            var offset: UInt32 = 0
+            var count: UInt16 = 0
+            let now = Date()
+            for (name, payload) in entries {
+                let nameData = Data(name.utf8)
+                let crc = crc32(payload)
+                let size = UInt32(payload.count)
+                let dos = dosDateTime(now)
+                var local = Data()
+                local.append(contentsOf: UInt32(0x0403_4b50).littleEndianBytes)
+                local.append(contentsOf: UInt16(20).littleEndianBytes)
+                local.append(contentsOf: UInt16(0).littleEndianBytes)
+                local.append(contentsOf: UInt16(0).littleEndianBytes)
+                local.append(contentsOf: dos.time.littleEndianBytes)
+                local.append(contentsOf: dos.date.littleEndianBytes)
+                local.append(contentsOf: crc.littleEndianBytes)
+                local.append(contentsOf: size.littleEndianBytes)
+                local.append(contentsOf: size.littleEndianBytes)
+                local.append(contentsOf: UInt16(nameData.count).littleEndianBytes)
+                local.append(contentsOf: UInt16(0).littleEndianBytes)
+                local.append(nameData)
+                local.append(payload)
+                data.append(local)
+
+                var dir = Data()
+                dir.append(contentsOf: UInt32(0x0201_4b50).littleEndianBytes)
+                dir.append(contentsOf: UInt16(20).littleEndianBytes)
+                dir.append(contentsOf: UInt16(20).littleEndianBytes)
+                dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                dir.append(contentsOf: dos.time.littleEndianBytes)
+                dir.append(contentsOf: dos.date.littleEndianBytes)
+                dir.append(contentsOf: crc.littleEndianBytes)
+                dir.append(contentsOf: size.littleEndianBytes)
+                dir.append(contentsOf: size.littleEndianBytes)
+                dir.append(contentsOf: UInt16(nameData.count).littleEndianBytes)
+                dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                dir.append(contentsOf: UInt32(0).littleEndianBytes)
+                dir.append(contentsOf: offset.littleEndianBytes)
+                dir.append(nameData)
+                central.append(dir)
+
+                offset += UInt32(local.count)
+                count += 1
+            }
+            let centralOffset = offset
+            data.append(central)
+            var end = Data()
+            end.append(contentsOf: UInt32(0x0605_4b50).littleEndianBytes)
+            end.append(contentsOf: UInt16(0).littleEndianBytes)
+            end.append(contentsOf: UInt16(0).littleEndianBytes)
+            end.append(contentsOf: count.littleEndianBytes)
+            end.append(contentsOf: count.littleEndianBytes)
+            end.append(contentsOf: UInt32(central.count).littleEndianBytes)
+            end.append(contentsOf: centralOffset.littleEndianBytes)
+            end.append(contentsOf: UInt16(0).littleEndianBytes)
+            data.append(end)
+            try data.write(to: url, options: .atomic)
+        }
+
+        static func crc32(_ data: Data) -> UInt32 {
+            var crc: UInt32 = 0xFFFF_FFFF
+            for byte in data {
+                let index = Int((crc ^ UInt32(byte)) & 0xFF)
+                crc = (crc >> 8) ^ crcTable[index]
+            }
+            return crc ^ 0xFFFF_FFFF
+        }
+
+        private static func dosDateTime(_ date: Date) -> (time: UInt16, date: UInt16) {
+            let c = Calendar(identifier: .gregorian)
+            let p = c.dateComponents(in: TimeZone.current, from: date)
+            let year = UInt16(max((p.year ?? 1980) - 1980, 0))
+            let month = UInt16(p.month ?? 1)
+            let day = UInt16(p.day ?? 1)
+            let hour = UInt16(p.hour ?? 0)
+            let minute = UInt16(p.minute ?? 0)
+            let second = UInt16((p.second ?? 0) / 2)
+            let dosDate = (year << 9) | (month << 5) | day
+            let dosTime = (hour << 11) | (minute << 5) | second
+            return (dosTime, dosDate)
+        }
+
+        private static let crcTable: [UInt32] = {
+            (0 ..< 256).map { index -> UInt32 in
+                var crc = UInt32(index)
+                for _ in 0 ..< 8 {
+                    if crc & 1 != 0 {
+                        crc = (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >>= 1
+                    }
+                }
+                return crc
+            }
+        }()
+    }
+}
+
+private extension FixedWidthInteger {
+    var littleEndianBytes: [UInt8] {
+        withUnsafeBytes(of: littleEndian, Array.init)
+    }
+}
+
+// MARK: - Export UI
+
+extension AIInsights {
+    struct MealGalleryExportSheet: View {
+        @Environment(\.dismiss) private var dismiss
+        @State private var includePhotos = true
+        @State private var isWorking = false
+        @State private var errorMessage: String?
+        @State private var shareItem: ShareFile?
+
+        var body: some View {
+            NavigationStack {
+                Form {
+                    Toggle(
+                        String(localized: "Include photos", comment: "FoodFinder meal export include-photos toggle"),
+                        isOn: $includePhotos
+                    )
+                    Text(
+                        String(
+                            localized: "Creates a ZIP with meals.json, meals.csv and optional photos, as a copy you can keep. Glucose is not included.",
+                            comment: "FoodFinder meal export explanation"
+                        )
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    if let shareItem {
+                        ShareLink(item: shareItem.url) {
+                            Label(
+                                String(localized: "Share ZIP", comment: "FoodFinder meal export share button"),
+                                systemImage: "square.and.arrow.up"
+                            )
+                        }
+                    }
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .navigationTitle(String(localized: "Export meals", comment: "FoodFinder export meals title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(String(localized: "Cancel", comment: "Cancel button")) {
+                            dismiss()
+                        }
+                        .disabled(isWorking)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if isWorking {
+                            ProgressView()
+                        } else {
+                            Button(String(localized: "Export", comment: "FoodFinder meal export confirm")) {
+                                runExport()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private func runExport() {
+            isWorking = true
+            errorMessage = nil
+            let includePhotos = includePhotos
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let file = try MealGalleryExport.makeZip(options: .init(includePhotos: includePhotos))
+                    DispatchQueue.main.async {
+                        isWorking = false
+                        shareItem = ShareFile(url: file.url)
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        isWorking = false
+                        errorMessage = String(
+                            localized: "Couldn't create the export.",
+                            comment: "FoodFinder meal export failure"
+                        )
+                    }
+                }
+            }
+        }
+
+        private struct ShareFile: Identifiable {
+            let id = UUID()
+            let url: URL
+        }
+    }
+
+}
