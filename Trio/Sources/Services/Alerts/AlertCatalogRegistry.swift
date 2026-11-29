@@ -20,7 +20,25 @@ enum AlertCatalogRegistry {
         if let exact = entries.first(where: { $0.identifier == identifier }) {
             return exact
         }
+        if let warning = notLoopingWarningEntry(for: identifier) {
+            return warning
+        }
         return omniPodFaultEntry(for: identifier)
+    }
+
+    /// `NotLoopingMonitor` arms one warning per escalation step
+    /// (`loop.notActive.w1` … `w5`), each needing its own pending notification,
+    /// so they can't share a single identifier. They all resolve to the same
+    /// Time-Sensitive entry rather than being listed individually — the
+    /// Critical escalation keeps the bare `loop.notActive` identifier.
+    private static func notLoopingWarningEntry(for identifier: Alert.Identifier) -> Alert.CatalogEntry? {
+        guard identifier.managerIdentifier == "trio.aps",
+              identifier.alertIdentifier.hasPrefix("loop.notActive.")
+        else { return nil }
+        return Alert.CatalogEntry(
+            identifier: identifier, interruptionLevel: .timeSensitive,
+            title: "Trio Not Looping", category: "Algorithm", concept: .notLooping
+        )
     }
 
     /// Omni emits pod faults via `notifyPodFault` with a separate manager
@@ -235,12 +253,14 @@ private extension AlertCatalogRegistry {
     /// match what `APSManager.issueAlertFor…` / `NotLoopingMonitor` set at
     /// construction; the catalog presence is what lets these surface in the
     /// Device Alarms screen alongside pump and CGM entries.
-    /// `loop.notActive` is Time-Sensitive so it respects Silent mode / Focus
-    /// and lists under that Device Alarms tier; it matches
-    /// `NotLoopingMonitor.alertID`. Other slugs come from
+    /// `loop.notActive` is the Critical escalation of the not-looping ladder
+    /// and matches `NotLoopingMonitor.alertID`; its delay is set in Device
+    /// Alarms. The earlier reminders (`loop.notActive.w1` … `w5`) resolve to
+    /// Time-Sensitive via `notLoopingWarningEntry(for:)`, so they respect
+    /// Silent mode and Focus. Other slugs come from
     /// `TrioAlertCategory.alertIdentifier`.
     static let trioAlgorithmEntries: [Alert.CatalogEntry] = [
-        addEntry("trio.aps", "loop.notActive", .timeSensitive, "Trio Not Looping", "Algorithm", .notLooping),
+        addEntry("trio.aps", "loop.notActive", .critical, "Trio Not Looping", "Algorithm", .notLooping),
         addEntry("trio.aps", "algorithmError", .active, "Algorithm Error", "Algorithm", .algorithmError),
         addEntry("trio.aps", "glucoseDataStale", .timeSensitive, "Glucose Data Stale", "Algorithm", .glucoseDataStale)
     ]

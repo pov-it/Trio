@@ -33,7 +33,9 @@ import Testing
             ("Medtrum", "com.nightscout.medtrumkit.patch-occlussion"), // double-s (current MedtrumKit)
             ("Medtrum", "com.nightscout.medtrumkit.patch-occlusion"), // single-s (future MedtrumKit)
             ("Medtrum", "com.nightscout.medtrumkit.patch-fault"),
-            ("Medtrum", "com.nightscout.medtrumkit.patch-empty")
+            ("Medtrum", "com.nightscout.medtrumkit.patch-empty"),
+            // Critical escalation of the not-looping ladder.
+            ("trio.aps", "loop.notActive")
         ]
     ) func criticalEntries(manager: String, alertID: String) {
         #expect(AlertCatalogRegistry.lookup(id(manager, alertID))?.interruptionLevel == .critical)
@@ -58,9 +60,10 @@ import Testing
             ("LibreLoopCGMManager", "sensorExpiry.sessionEnded"),
             ("LibreLoopCGMManager", "sensorAttention"),
             ("trio.aps", "glucoseDataStale"),
-            // Time-Sensitive so it respects Silent mode / Focus; listed under
-            // the Time-Sensitive Device Alarms tier rather than Critical.
-            ("trio.aps", "loop.notActive")
+            // Not-looping reminders are Time-Sensitive so they respect Silent
+            // mode / Focus; only the escalation (`loop.notActive`) is Critical.
+            ("trio.aps", "loop.notActive.w1"),
+            ("trio.aps", "loop.notActive.w5")
         ]
     ) func timeSensitiveEntries(manager: String, alertID: String) {
         #expect(AlertCatalogRegistry.lookup(id(manager, alertID))?.interruptionLevel == .timeSensitive)
