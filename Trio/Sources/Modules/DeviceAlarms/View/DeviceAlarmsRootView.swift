@@ -33,6 +33,8 @@ extension DeviceAlarms {
 
         var body: some View {
             List {
+                notLoopingSection
+
                 ForEach(DeviceAlertSeverity.allCases) { severity in
                     Section {
                         VStack(alignment: .leading, spacing: 5) {
@@ -48,6 +50,8 @@ extension DeviceAlarms {
                                     .font(.footnote)
                                     .foregroundColor(.secondary)
                                     .lineLimit(nil)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 Button(action: {
@@ -132,6 +136,42 @@ extension DeviceAlarms {
                 )
                 sheet = .editor(new, isNew: true)
             }
+        }
+
+        // MARK: - Not looping
+
+        private var notLoopingSection: some View {
+            Section {
+                Picker(selection: $store.notLoopingCriticalMinutes) {
+                    ForEach(DeviceAlertsStore.notLoopingCriticalMinuteOptions, id: \.self) { minutes in
+                        Text(notLoopingOptionLabel(minutes)).tag(minutes)
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(severityTint(for: .critical))
+                        Text("Critical alarm after")
+                    }
+                }
+                .pickerStyle(.menu)
+            } header: {
+                Text("Trio Not Looping")
+            } footer: {
+                Text(
+                    "Reminders every 20 minutes without a loop are Time-Sensitive and respect Silent mode and Focus. After the time you pick here, Trio sounds a Critical alarm that breaks through them. Any successful loop clears all of them."
+                )
+            }
+            .listRowBackground(Color.chart)
+        }
+
+        private func notLoopingOptionLabel(_ minutes: Int) -> String {
+            guard minutes > 0 else {
+                return String(localized: "Off", comment: "Critical not-looping alarm turned off")
+            }
+            return String(
+                format: String(localized: "%d min", comment: "Critical not-looping alarm delay in minutes"),
+                minutes
+            )
         }
 
         // MARK: - Row
