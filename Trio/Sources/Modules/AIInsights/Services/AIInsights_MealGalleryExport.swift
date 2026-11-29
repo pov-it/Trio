@@ -319,7 +319,7 @@ extension AIInsights {
                     csvNumber(encoded.fat),
                     csvNumber(encoded.protein),
                     csvNumber(encoded.kcal),
-                    encoded.fiber.map(csvNumber) ?? "",
+                    csvNumber(encoded.fiber),
                     encoded.portionMultiplier.map(csvNumber) ?? "",
                     csvEscape(uniqueSources.joined(separator: ";")),
                     encoded.bolused ? "true" : "false",
