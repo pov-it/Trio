@@ -45,7 +45,7 @@ enum DeviceAlertSeverity: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .critical:
             return String(
-                localized: "For situations that require prompt attention. These break through Silent Mode, Do Not Disturb, and any Focus you have enabled. Examples: a pump fault, an occlusion, or an empty reservoir. Heads up: if your build of Trio has Apple's Critical Alerts entitlement, iOS plays its own critical alert sound and the sound you picked for this alert category is ignored."
+                localized: "For situations that require prompt attention. These break through Silent Mode, Do Not Disturb, and any Focus you have enabled. Examples: a pump fault, an occlusion, or Trio not looping for too long. Heads up: if your build of Trio has Apple's Critical Alerts entitlement, iOS plays its own critical alert sound and the sound you picked for this alert category is ignored."
             )
         case .timeSensitive:
             return String(
@@ -60,10 +60,19 @@ enum DeviceAlertSeverity: String, Codable, CaseIterable, Identifiable {
 
     var defaultSoundFilename: String {
         switch self {
-        case .critical: return "alarm.caf"
+        case .critical: return "high_chimes.caf"
         case .timeSensitive: return "chime.caf"
         case .normal: return "bloop.caf"
         }
+    }
+
+    /// Only the Critical tier makes noise out of the box. Device alarms are
+    /// mostly informational (reservoir low, pod expiring, time change) and a
+    /// sound for every one of them is what users described as constant
+    /// sirens. The lower tiers still deliver a banner and can be given a
+    /// sound per tier in Device Alarms.
+    var defaultPlaysSound: Bool {
+        self == .critical
     }
 
     /// Default for the per-tier override toggle when seeded. Tier names are

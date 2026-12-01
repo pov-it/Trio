@@ -38,6 +38,8 @@ extension AIInsights {
         /// The amount of `basisUnit` the stored macros correspond to (e.g. 100
         /// for "per 100 g", or the real serving grams). 0 means "not set".
         var basisAmount: Double = 0
+        /// Every source that contributed, best score first. Empty on meals saved before sources were kept.
+        var citations: [FoodSourceCitation] = []
 
         // NOTE: `adjusted*` is deliberately kept as `stored * portionMultiplier`
         // (unchanged). `basisUnit`/`basisAmount` only govern how the amount
@@ -48,6 +50,11 @@ extension AIInsights {
         var adjustedProtein: Double { protein * portionMultiplier }
         var adjustedFiber: Double { fiber * portionMultiplier }
         var adjustedCalories: Double { calories * portionMultiplier }
+
+        /// Badges to draw. Older saves fall back to the single `source` field.
+        var displayCitations: [FoodSourceCitation] {
+            citations.isEmpty ? [FoodSourceCitation.legacy(from: self)] : citations
+        }
 
         init(
             id: UUID = UUID(),
@@ -69,7 +76,8 @@ extension AIInsights {
             alternateMatches: [FoodLookupResult] = [],
             barcode: String? = nil,
             basisUnit: MeasurementUnit = .unknown,
-            basisAmount: Double = 0
+            basisAmount: Double = 0,
+            citations: [FoodSourceCitation] = []
         ) {
             self.id = id
             self.name = name
@@ -91,6 +99,7 @@ extension AIInsights {
             self.barcode = barcode
             self.basisUnit = basisUnit
             self.basisAmount = basisAmount
+            self.citations = citations
         }
 
         enum CodingKeys: String, CodingKey {
@@ -114,6 +123,7 @@ extension AIInsights {
             case barcode
             case basisUnit
             case basisAmount
+            case citations
         }
 
         init(from decoder: Decoder) throws {
@@ -138,6 +148,7 @@ extension AIInsights {
             barcode = try container.decodeIfPresent(String.self, forKey: .barcode)
             basisUnit = container.lossyDecode(MeasurementUnit.self, forKey: .basisUnit) ?? .unknown
             basisAmount = try container.decodeIfPresent(Double.self, forKey: .basisAmount) ?? 0
+            citations = container.lossyDecode([FoodSourceCitation].self, forKey: .citations) ?? []
         }
     }
 
@@ -328,6 +339,8 @@ extension AIInsights {
         var barcodeStatusIsSuccess: Bool = false
         var lastAddedFoodItemID: UUID?
         var currentResult: FoodAnalysisResult?
+        /// Set while background source lookup is still running for this meal. Not saved.
+        var searchingSourcesResultID: UUID?
         /// Post-meal 2h/4h summaries keyed by `FoodAnalysisResult.id`.
         var postMealSummaries: [UUID: FoodFinderPostMealSummary] = [:]
         var foodDescription: String = "" {
@@ -355,6 +368,8 @@ extension AIInsights {
         /// meal. Scanning appends here; the meal is only created/updated when
         /// the user confirms (search / plus button).
         var capturedBarcodeItems: [FoodItem] = []
+        /// Per-100 label facts for the scanned products, keyed by barcode. Package size and serving live here, never in the portion.
+        var scannedBarcodeFacts: [String: FoodFinderBarcodeProduct.Facts] = [:]
         /// Convenience accessor mirroring the old single-image API. Returns
         /// the first image; setting nil clears the array.
         var capturedImageData: Data? {
@@ -386,39 +401,47 @@ extension AIInsights {
         var foodFinderLookupMode: FoodFinderLookupMode = .verifiedAgent
         var foodFinderOpenFoodFactsEnabled: Bool = true
         var foodFinderUSDAEnabled: Bool = false
+        var foodFinderAHEnabled: Bool = true
+        var foodFinderWebEnabled: Bool = true
         var foodFinderPreferredSource: FoodSourceID = .openFoodFacts
         var foodFinderUSDAAPIKey: String = ""
-        /// Bearer token for Marijn's self-hosted Albert Heijn nutrition endpoint
+        /// Bearer token for the Albert Heijn nutrition endpoint
         /// (foodfinder.pov-it.tech). Loaded from / saved to the keychain under
         /// `ai_foodfinder_ah_token`, mirroring the USDA key; never in TrioSettings.
         var foodFinderAHToken: String = ""
         var foodFinderDoseGuardEnabled: Bool = true
         var foodFinderDoseGuardSamples: Int = 2
         var foodFinderPhotoEngine: FoodFinderPhotoEnginePreference = .automatic
+        /// Empty or the old flash alias resolves to `gemini-3.8-flash`.
+        var foodFinderGeminiModel: String = AIProvider.geminiFoodFinderModel
         var maxFoodFinderImages: Int { max(1, providerType.foodFinderImageLimit) }
 
-        /// FoodFinder always uses Gemini Flash latest for Google, even if
-        /// persisted AI settings still point at a dated snapshot id.
+        /// FoodFinder pins `gemini-3.8-flash` unless settings name another model.
         private var foodFinderModel: String {
-            providerType == .google ? AIProvider.geminiFlashLatest : model
+            guard providerType == .google else { return model }
+            let configured = foodFinderGeminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if configured.isEmpty || configured == AIProvider.geminiFlashLatest {
+                return AIProvider.geminiFoodFinderModel
+            }
+            return configured
         }
 
         private var foodFinderBaseURL: String {
             guard providerType == .google else { return baseURL }
+            let modelID = foodFinderModel
             if baseURL.contains(":generateContent") || baseURL.contains(":streamGenerateContent") {
-                return AIProvider.rewritingGeminiModel(in: baseURL, to: AIProvider.geminiFlashLatest)
+                return AIProvider.rewritingGeminiModel(in: baseURL, to: modelID)
             }
-            return AIProvider.geminiGenerateContentURL(model: AIProvider.geminiFlashLatest)
+            return AIProvider.geminiGenerateContentURL(model: modelID)
         }
 
-        @ObservationIgnored private let speechRecognizer = SFSpeechRecognizer(locale: Locale.current)
-        @ObservationIgnored private let audioEngine = AVAudioEngine()
-        @ObservationIgnored private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-        @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
-        @ObservationIgnored private var hasAudioTap = false
-        @ObservationIgnored private var aiAudioRecorder: AVAudioRecorder?
-        @ObservationIgnored private var aiDictationAudioURL: URL?
-        @ObservationIgnored private var isUsingAIDictation = false
+        @ObservationIgnored private var liveDictation: AIInsights.LiveDictationSession?
+        /// The prompt text before dictation started; the transcript is added after it.
+        @ObservationIgnored private var dictationBaseText = ""
+        /// What dictation last wrote into the prompt. A different prompt means the user typed meanwhile.
+        @ObservationIgnored private var dictationWrittenText: String?
+        @ObservationIgnored private var dictationUserEdited = false
+        @ObservationIgnored private var enrichmentTask: Task<Void, Never>?
 
         private struct ParsedFoodAnalysis: Sendable {
             var items: [FoodItem]
@@ -471,10 +494,13 @@ extension AIInsights {
             foodFinderLookupMode = provider.settings.foodFinderLookupMode
             foodFinderOpenFoodFactsEnabled = provider.settings.foodFinderOpenFoodFactsEnabled
             foodFinderUSDAEnabled = provider.settings.foodFinderUSDAEnabled
+            foodFinderAHEnabled = provider.settings.foodFinderAHEnabled
+            foodFinderWebEnabled = provider.settings.foodFinderWebEnabled
             foodFinderPreferredSource = provider.settings.foodFinderPreferredSource
             foodFinderDoseGuardEnabled = provider.settings.foodFinderDoseGuardEnabled
             foodFinderDoseGuardSamples = min(3, max(1, provider.settings.foodFinderDoseGuardSamples))
             foodFinderPhotoEngine = provider.settings.foodFinderPhotoEngine
+            foodFinderGeminiModel = provider.settings.foodFinderGeminiModel
             glucoseUnits = settingsManager.settings.units
 
             loadDraftDescription()
@@ -653,6 +679,14 @@ extension AIInsights {
             saveFrequentMeals()
         }
 
+        /// How many times a meal with this name was analysed. Orders the saved meals.
+        func mealUsageCount(named name: String) -> Int {
+            let key = Self.normalizeMealKey(name)
+            guard !key.isEmpty else { return 0 }
+            let counts = UserDefaults.standard.dictionary(forKey: Self.usageCountsKey) as? [String: Int] ?? [:]
+            return counts[key] ?? 0
+        }
+
         private static func normalizeMealKey(_ name: String) -> String {
             name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
@@ -804,12 +838,12 @@ extension AIInsights {
             guard !capturedBarcodeItems.isEmpty else { return items }
             var merged = items
             for scanned in capturedBarcodeItems {
+                let facts = scanned.barcode.flatMap { scannedBarcodeFacts[$0] }
                 if let idx = merged.firstIndex(where: { foodItemsRepresentSameProduct($0, scanned) }) {
-                    var replacement = scanned
-                    replacement.id = merged[idx].id
-                    merged[idx] = replacement
+                    // Verified per-100 numbers, scaled to the portion the estimator gave for this dish.
+                    merged[idx] = FoodFinderBarcodeProduct.assigning(scanned: scanned, facts: facts, estimate: merged[idx])
                 } else {
-                    merged.append(scanned)
+                    merged.append(FoodFinderBarcodeProduct.assigning(scanned: scanned, facts: facts, estimate: nil))
                 }
             }
             capturedBarcodeItems.removeAll()
@@ -837,33 +871,7 @@ extension AIInsights {
 
         /// Verified Open Food Facts facts for items already attached as draft chips.
         private func scannedBarcodePromptContext() -> String {
-            guard !capturedBarcodeItems.isEmpty else { return "" }
-            let lines = capturedBarcodeItems.map { item -> String in
-                var name = item.name
-                if let brand = item.sourceBrand?.trimmingCharacters(in: .whitespacesAndNewlines), !brand.isEmpty {
-                    name += " (\(brand))"
-                }
-                var line = "- \(name)"
-                if let code = normalizedBarcode(item.barcode) {
-                    line += "; barcode \(code)"
-                }
-                line += "; portion \(item.portion)"
-                line += String(
-                    format: "; carbs %.0fg, fat %.0fg, protein %.0fg, fiber %.0fg, %.0f kcal",
-                    item.adjustedCarbs,
-                    item.adjustedFat,
-                    item.adjustedProtein,
-                    item.adjustedFiber,
-                    item.adjustedCalories
-                )
-                return line
-            }
-            return """
-
-
-            SCANNED BARCODE PRODUCTS already attached to this meal draft (verified packaged-food data). Treat this as authoritative context for matching products in the photo or description. Include each scanned product in the JSON items using these macros unless the user clearly did not eat that product. Do not invent a second copy of the same barcode/product.
-            \(lines.joined(separator: "\n"))
-            """
+            FoodFinderBarcodeProduct.promptContext(items: capturedBarcodeItems, facts: scannedBarcodeFacts)
         }
 
         /// Merge any barcode attachments into a newly analyzed meal and
@@ -889,7 +897,13 @@ extension AIInsights {
         @MainActor
         private func finalizeMealFromBarcodeAttachments() {
             guard !capturedBarcodeItems.isEmpty else { return }
-            let items = capturedBarcodeItems
+            let items = capturedBarcodeItems.map { scanned in
+                FoodFinderBarcodeProduct.assigning(
+                    scanned: scanned,
+                    facts: scanned.barcode.flatMap { scannedBarcodeFacts[$0] },
+                    estimate: nil
+                )
+            }
             let names = items.map(\.name).joined(separator: ", ")
             let result = FoodAnalysisResult(
                 items: items,
@@ -965,6 +979,9 @@ extension AIInsights {
                 applyLearnedPortions(to: &result)
                 rescaleCarbEstimateBounds(&result)
                 commitNewMeal(result)
+                if let resultID = currentResult?.id {
+                    beginSourceEnrichment(resultID: resultID, images: [])
+                }
 
             } catch let error as AIServiceAdapter.AIError {
                 errorMessage = error.errorDescription ?? error.localizedDescription
@@ -990,6 +1007,8 @@ extension AIInsights {
               "items": [
                 {
                   "name": "Spaghetti",
+                  "brand": "",
+                  "barcode": "",
                   "portion": "1 plate portion (250g cooked)",
                   "carbs": 75.0,
                   "fat": 2.0,
@@ -1018,6 +1037,7 @@ extension AIInsights {
             - Do not inflate vague labels (vegetable, sauce, curry, dal, vaji, salad, side) into a large starch portion unless the text or image clearly shows a large starch serving
             - Recognize embedded and hyphenated quantities as exact portions (e.g. "230-gram", "weighing 30 grams", "a 330ml can", "two 25g slices") and honor them precisely
             - Always include an approximate weight in grams (or volume in ml for drinks) in every item's "portion" string, e.g. "1 serving (150 g)", "2 slices (60 g)", "1 can (330 ml)". This lets the user re-scale by typing grams. Use a realistic standard weight when none is stated.
+            - When a packaged product is recognizable, put its brand in "brand" and its EAN/UPC digits in "barcode". Leave both empty when you are not sure.
             - If you cannot identify the food, respond with: {"mealName":"Unknown","mealPortion":"Unknown","confidence":0.1,"items":[]}
             - Food names and portion descriptions should match the user's app language when possible
             - Respond ONLY with the JSON object. No markdown, no explanation outside the JSON.
@@ -1097,14 +1117,17 @@ extension AIInsights {
             }
 
             let items = rawItems.map { item in
-                FoodItem(
+                let barcodeDigits = stringValue(item["barcode"] ?? item["code"], fallback: "").filter(\.isNumber)
+                return FoodItem(
                     name: stringValue(item["name"], fallback: String(localized: "Unknown", comment: "Unknown food item")),
                     portion: stringValue(item["portion"] ?? item["serving"], fallback: "1 serving"),
                     carbs: doubleValue(item["carbs"] ?? item["carbohydrates"]),
                     fat: doubleValue(item["fat"]),
                     protein: doubleValue(item["protein"] ?? item["proteins"]),
                     fiber: doubleValue(item["fiber"] ?? item["fibre"]),
-                    calories: doubleValue(item["calories"] ?? item["kcal"] ?? item["energy_kcal"])
+                    calories: doubleValue(item["calories"] ?? item["kcal"] ?? item["energy_kcal"]),
+                    sourceBrand: stringValue(item["brand"] ?? item["brands"], fallback: "").aiInsightsNilIfEmpty,
+                    barcode: (8 ... 14).contains(barcodeDigits.count) ? barcodeDigits : nil
                 )
             }
 
@@ -1134,13 +1157,12 @@ extension AIInsights {
             if foodFinderPreferredSource == .usda, foodFinderUSDAEnabled, !foodFinderUSDAAPIKey.isEmpty {
                 sources.append(.usda)
             }
-            if foodFinderPreferredSource == .ah, !foodFinderAHTokenTrimmed.isEmpty {
+            if foodFinderPreferredSource == .ah, isAHLookupActive {
                 sources.append(.ah)
             }
-            // Albert Heijn is Marijn's own purchase-aware endpoint; whenever a
-            // token is present, always query it (even when it isn't the
-            // preferred source) so a `purchased` match can win on score.
-            if !foodFinderAHTokenTrimmed.isEmpty, !sources.contains(.ah) {
+            // When a token is present, always query Albert Heijn (even when it
+            // isn't the preferred source) so a purchase-history match can win on score.
+            if isAHLookupActive, !sources.contains(.ah) {
                 sources.append(.ah)
             }
             if foodFinderOpenFoodFactsEnabled, !sources.contains(.openFoodFacts) {
@@ -1150,6 +1172,10 @@ extension AIInsights {
                 sources.append(.usda)
             }
             return sources
+        }
+
+        private var isAHLookupActive: Bool {
+            foodFinderAHEnabled && !foodFinderAHTokenTrimmed.isEmpty
         }
 
         private var foodFinderAHTokenTrimmed: String {
@@ -1186,7 +1212,7 @@ extension AIInsights {
             return itemByApplyingLookup(best, to: item, alternates: matches)
         }
 
-        private func lookupFoodSources(query: String) async -> [FoodLookupResult] {
+        private func lookupFoodSources(query: String, brand: String? = nil) async -> [FoodLookupResult] {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return [] }
 
@@ -1199,12 +1225,12 @@ extension AIInsights {
                         do {
                             switch source {
                             case .openFoodFacts:
-                                return try await lookupOpenFoodFactsResults(trimmed)
+                                return try await lookupOpenFoodFactsResults(trimmed, brand: brand)
                             case .usda:
                                 return try await lookupUSDAResults(trimmed)
                             case .ah:
                                 return try await lookupAHResults(trimmed)
-                            case .aiEstimate:
+                            case .aiEstimate, .web:
                                 return []
                             }
                         } catch {
@@ -1275,6 +1301,12 @@ extension AIInsights {
             }()
             let basisUnit: MeasurementUnit = basisGrams > 0 ? .gram : .unknown
 
+            let primary = FoodFinderSourceMerge.citation(from: lookup)
+            var citations = item.citations
+            citations = FoodFinderSourceMerge.inserting(primary, into: citations)
+            for alternate in alternates where alternate.name != lookup.name || alternate.sourceID != lookup.sourceID {
+                citations = FoodFinderSourceMerge.inserting(FoodFinderSourceMerge.citation(from: alternate), into: citations)
+            }
             return FoodItem(
                 id: item.id,
                 name: item.name,
@@ -1289,13 +1321,14 @@ extension AIInsights {
                 sourceURL: lookup.sourceURL,
                 sourceVerified: lookup.sourceVerified,
                 sourceName: lookup.name,
-                sourceBrand: lookup.brand,
+                sourceBrand: lookup.brand ?? item.sourceBrand,
                 sourceImageURL: lookup.imageURL,
                 sourceScore: lookup.verifiedScore,
                 alternateMatches: alternates,
                 barcode: item.barcode,
                 basisUnit: basisUnit,
-                basisAmount: basisGrams
+                basisAmount: basisGrams,
+                citations: citations
             )
         }
 
@@ -1350,6 +1383,16 @@ extension AIInsights {
         }
 
         // MARK: - Helpers
+
+        /// Sets the carbohydrate grams the row shows, keeping the current multiplier.
+        func setAdjustedCarbs(for itemId: UUID, carbs: Double) {
+            guard var result = currentResult,
+                  let idx = result.items.firstIndex(where: { $0.id == itemId })
+            else { return }
+            let multiplier = max(0.01, result.items[idx].portionMultiplier)
+            result.items[idx].carbs = max(0, carbs) / multiplier
+            storeUpdatedResult(result)
+        }
 
         func updatePortion(for itemId: UUID, multiplier: Double) {
             guard var result = currentResult,
@@ -1584,14 +1627,17 @@ extension AIInsights {
 
             do {
                 let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+                let prepared = await Task.detached(priority: .userInitiated) {
+                    images.map { FoodFinderImagePrep.jpegData(from: $0, maxPixel: FoodFinderImagePrep.fastEstimateMaxPixel) }
+                }.value
                 let context = trimmedDescription.isEmpty ? "" : "\nUser context: \(trimmedDescription)"
-                let multi = images.count > 1
-                    ? "These \(images.count) photos show the items to add. "
+                let multi = prepared.count > 1
+                    ? "These \(prepared.count) photos show the items to add. "
                     : ""
                 let (candidate, _) = try await requestFoodAnalysisCandidates(
                     prompt: "\(multi)Analyze the food in the photo(s) and return items to add to an existing meal.\(context)",
-                    imageData: images.first,
-                    additionalImageData: Array(images.dropFirst()),
+                    imageData: prepared.first,
+                    additionalImageData: Array(prepared.dropFirst()),
                     description: trimmedDescription,
                     hasImage: true
                 )
@@ -1606,6 +1652,7 @@ extension AIInsights {
                 result.items.append(contentsOf: parsed.items)
                 result.items = mergeScannedBarcodeItems(into: result.items)
                 storeUpdatedResult(result)
+                beginSourceEnrichment(resultID: result.id, images: images)
                 foodDescription = ""
                 capturedImages.removeAll()
 
@@ -1680,6 +1727,20 @@ extension AIInsights {
                 var counts = UserDefaults.standard.dictionary(forKey: Self.usageCountsKey) as? [String: Int] ?? [:]
                 counts.removeValue(forKey: key)
                 UserDefaults.standard.set(counts, forKey: Self.usageCountsKey)
+            }
+        }
+
+        /// The user picked which source an ingredient's numbers come from.
+        @MainActor
+        func selectSource(_ option: FoodSourceOption, forItem itemID: UUID) {
+            guard var result = currentResult,
+                  let index = result.items.firstIndex(where: { $0.id == itemID })
+            else { return }
+            result.items[index] = FoodFinderSourceMerge.applyingOption(option, to: result.items[index])
+            storeUpdatedResult(result)
+            if let frequentIndex = frequentMeals.firstIndex(where: { $0.id == result.id }) {
+                frequentMeals[frequentIndex] = result
+                saveFrequentMeals()
             }
         }
 
@@ -1777,9 +1838,8 @@ extension AIInsights {
             await analyzeImages([imageData], description: description)
         }
 
-        /// Runs the on-device model and Gemini together and keeps both estimates visible. As soon as Gemini has an
-        /// estimate the meal is shown and usable; the on-device column and the agreement fill in when that model
-        /// finishes. Without a Gemini estimate the on-device one is awaited as before.
+        /// Shows one fast Gemini estimate as soon as it returns, then keeps looking up sources.
+        /// On-device runs only when the photo-engine setting allows it.
         @MainActor
         func analyzeImages(_ images: [Data], description: String = "") async {
             guard !images.isEmpty else { return }
@@ -1793,13 +1853,41 @@ extension AIInsights {
             errorMessage = nil
             defer { isAnalyzing = false }
 
-            let deviceTask = Task { @MainActor in
-                await self.onDevicePhotoSnapshot(images: images, description: trimmedDescription)
+            let prepared = await FoodFinderSignpost.measure("FoodFinder.downscale") {
+                await Task.detached(priority: .userInitiated) {
+                    images.map { FoodFinderImagePrep.jpegData(from: $0, maxPixel: FoodFinderImagePrep.fastEstimateMaxPixel) }
+                }.value
             }
-            let cloud = await geminiPhotoSnapshot(images: images, description: trimmedDescription)
+            let plan = FoodFinderPhotoPlan.make(
+                preference: foodFinderPhotoEngine,
+                hasAPIKey: !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                onDeviceReady: FoodFinderOnDeviceAnalyzer.isReady
+            )
+            let barcodeContext = scannedBarcodePromptContext()
+            let deviceTask: Task<PhotoEngineSnapshot, Never>? = plan.runsOnDevice
+                ? Task(priority: .userInitiated) {
+                    await self.onDevicePhotoSnapshot(
+                        images: prepared,
+                        description: trimmedDescription,
+                        extraContext: barcodeContext
+                    )
+                }
+                : nil
+            let cloud: PhotoEngineSnapshot
+            if plan.runsCloud {
+                cloud = await geminiPhotoSnapshot(images: prepared, description: trimmedDescription)
+            } else {
+                cloud = PhotoEngineSnapshot(
+                    side: .unavailable(String(localized: "Gemini is turned off for meal photos.", comment: "FoodFinder cloud engine disabled"))
+                )
+            }
+
+            let onDevicePlaceholder: FoodFinderPhotoSide = plan.runsOnDevice
+                ? .pending
+                : .unavailable(String(localized: "On-device is turned off for meal photos.", comment: "FoodFinder on-device engine disabled"))
 
             if cloud.side.outcome == .ready, let parsed = cloud.parsed,
-               var comparison = FoodFinderPhotoComparison.make(onDevice: .pending, gemini: cloud.side)
+               var comparison = FoodFinderPhotoComparison.make(onDevice: onDevicePlaceholder, gemini: cloud.side)
             {
                 comparison.geminiLowerBound = cloud.diagnostics?.lowerBound
                 comparison.geminiUpperBound = cloud.diagnostics?.upperBound
@@ -1815,17 +1903,20 @@ extension AIInsights {
                     confidence: cloud.confidence
                 )
                 guard let resultID = currentResult?.id else {
-                    deviceTask.cancel()
+                    deviceTask?.cancel()
                     return
                 }
-                Task { @MainActor in
-                    let device = await deviceTask.value
-                    self.completeOnDevicePhoto(device.side, resultID: resultID)
+                beginSourceEnrichment(resultID: resultID, images: images)
+                if let deviceTask {
+                    Task { @MainActor in
+                        let device = await deviceTask.value
+                        self.completeOnDevicePhoto(device.side, resultID: resultID)
+                    }
                 }
                 return
             }
 
-            let device = await deviceTask.value
+            let device = await deviceTask?.value ?? PhotoEngineSnapshot(side: onDevicePlaceholder)
             guard var comparison = FoodFinderPhotoComparison.make(onDevice: device.side, gemini: cloud.side) else {
                 errorMessage = bothPhotoEnginesFailedMessage(onDevice: device.side, gemini: cloud.side)
                 return
@@ -1849,6 +1940,9 @@ extension AIInsights {
                 description: trimmedDescription,
                 confidence: adopted.confidence
             )
+            if let resultID = currentResult?.id {
+                beginSourceEnrichment(resultID: resultID, images: images)
+            }
             debug(
                 .service,
                 """
@@ -1896,17 +1990,22 @@ extension AIInsights {
             var diagnostics: FoodDoseGuardDiagnostics? = nil
         }
 
-        @MainActor
-        private func onDevicePhotoSnapshot(images: [Data], description: String) async -> PhotoEngineSnapshot {
+        private func onDevicePhotoSnapshot(
+            images: [Data],
+            description: String,
+            extraContext: String
+        ) async -> PhotoEngineSnapshot {
             guard FoodFinderOnDeviceAnalyzer.isReady else {
                 return PhotoEngineSnapshot(side: .unavailable(FoodFinderOnDeviceAnalyzer.statusText))
             }
             do {
-                let estimate = try await FoodFinderOnDeviceAnalyzer.analyze(
-                    images: images,
-                    description: description,
-                    extraContext: scannedBarcodePromptContext()
-                )
+                let estimate = try await FoodFinderSignpost.measure("FoodFinder.onDevice") {
+                    try await FoodFinderOnDeviceAnalyzer.analyze(
+                        images: images,
+                        description: description,
+                        extraContext: extraContext
+                    )
+                }
                 let parsed = parsedFoodAnalysis(from: estimate)
                 guard !parsed.items.isEmpty else {
                     return PhotoEngineSnapshot(side: .failed(photoEstimateRejectedMessage(itemsEmpty: true)))
@@ -2128,6 +2227,209 @@ extension AIInsights {
             }
         }
 
+        /// Looks up Open Food Facts, USDA, Albert Heijn, and one web-grounded Gemini call
+        /// without blocking the meal that is already on screen. Does not deliver a bolus.
+        @MainActor
+        private func beginSourceEnrichment(resultID: UUID, images: [Data]) {
+            guard isFoodLookupAgentEnabled else { return }
+            enrichmentTask?.cancel()
+            searchingSourcesResultID = resultID
+            enrichmentTask = Task { @MainActor in
+                await self.enrichPublishedMeal(resultID: resultID, images: images)
+            }
+        }
+
+        @MainActor
+        private func enrichPublishedMeal(resultID: UUID, images: [Data]) async {
+            defer {
+                if searchingSourcesResultID == resultID {
+                    searchingSourcesResultID = nil
+                }
+            }
+            guard let snapshot = storedMeal(id: resultID) else { return }
+            let targets = snapshot.items.filter { $0.source == .aiEstimate || $0.citations.isEmpty }
+            guard !targets.isEmpty else { return }
+
+            // One supermarket for the whole meal: named in the text or on a product, else read from the photos.
+            var storeParts: [String?] = [snapshot.mealDescription, snapshot.mealName]
+            for item in snapshot.items {
+                storeParts.append(item.name)
+                storeParts.append(item.sourceBrand)
+            }
+            let storeText = storeParts.compactMap { $0 }.joined(separator: " ")
+            let textStore = FoodFinderStores.detect(in: storeText)
+
+            async let web = webNutrition(for: targets, store: textStore, images: images)
+            async let barcodes = barcodeLookups(in: images)
+            let webResult = await web
+            let barcodeResults = await barcodes
+            let mealStore = textStore ?? FoodFinderStores.detect(in: webResult.store)
+
+            var enrichedByID: [UUID: FoodItem] = [:]
+            await withTaskGroup(of: (UUID, FoodItem).self) { group in
+                for item in targets {
+                    group.addTask { [self] in
+                        var lookups = await lookupFoodSources(query: item.name, brand: item.sourceBrand)
+                        if let code = item.barcode, let product = await self.barcodeLookupResult(code) {
+                            lookups.insert(product, at: 0)
+                        }
+                        for product in barcodeResults {
+                            lookups.append(product)
+                        }
+                        let merged = await FoodFinderSignpost.measure("FoodFinder.applySources") {
+                            FoodFinderSourceMerge.applying(
+                                lookups: lookups,
+                                webItems: webResult.items,
+                                webCitations: webResult.citations,
+                                to: item,
+                                store: mealStore
+                            )
+                        }
+                        return (item.id, merged)
+                    }
+                }
+                for await pair in group {
+                    enrichedByID[pair.0] = pair.1
+                }
+            }
+            guard !Task.isCancelled, var latest = storedMeal(id: resultID) else { return }
+            let originals = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.id, $0) })
+            if latest.hasManualMacroOverride {
+                for index in latest.items.indices {
+                    guard let merged = enrichedByID[latest.items[index].id] else { continue }
+                    latest.items[index].citations = FoodFinderSourceMerge.insertingMany(merged.citations, into: latest.items[index].citations)
+                }
+            } else {
+                for index in latest.items.indices {
+                    let current = latest.items[index]
+                    guard let merged = enrichedByID[current.id], let original = originals[current.id] else { continue }
+                    let userEditedMacros = abs(current.carbs - original.carbs) > 0.05
+                        || abs(current.fat - original.fat) > 0.05
+                        || abs(current.protein - original.protein) > 0.05
+                    if userEditedMacros {
+                        latest.items[index].citations = FoodFinderSourceMerge.insertingMany(merged.citations, into: current.citations)
+                        if current.source == .aiEstimate, let best = merged.citations.first {
+                            latest.items[index] = FoodFinderSourceMerge.applyingPrimary(best, to: latest.items[index])
+                        }
+                    } else {
+                        var replacement = merged
+                        replacement.portionMultiplier = current.portionMultiplier
+                        replacement.id = current.id
+                        latest.items[index] = replacement
+                    }
+                }
+            }
+            replaceStoredMeal(latest)
+        }
+
+        private func webNutrition(
+            for items: [FoodItem],
+            store: FoodFinderStore?,
+            images: [Data]
+        ) async -> (items: [FoodFinderWebNutritionItem], citations: [FoodFinderGrounding.Citation], store: String?) {
+            guard foodFinderWebEnabled, providerType == .google, !items.isEmpty else { return ([], [], nil) }
+            // Photos let the model read a store name from packaging or a bag, so the whole meal uses one shop.
+            let photos = store == nil ? images.prefix(3).map { FoodFinderImagePrep.jpegData(from: $0) } : []
+            let request = AIServiceAdapter.AIRequest(
+                model: foodFinderModel,
+                messages: [
+                    AIServiceAdapter.ChatMessagePayload(
+                        role: .system,
+                        content: "You look up published nutrition facts. Reply with JSON only. Never give insulin advice."
+                    ),
+                    AIServiceAdapter.ChatMessagePayload(
+                        role: .user,
+                        content: FoodFinderWebNutrition.prompt(for: items, store: store, inferStore: store == nil)
+                    )
+                ],
+                temperature: 0,
+                topP: nil,
+                topK: nil,
+                maxTokens: 2048,
+                imageData: photos.first,
+                additionalImageData: Array(photos.dropFirst()),
+                responseFormat: nil,
+                disableThinking: true,
+                timeout: 20
+            )
+            do {
+                let response = try await FoodFinderSignpost.measure("FoodFinder.webGrounding") {
+                    try await sendFoodFinder(request, geminiGrounding: true, urlContext: true)
+                }
+                return (
+                    FoodFinderWebNutrition.items(from: response.text),
+                    response.groundingCitations,
+                    FoodFinderWebNutrition.store(from: response.text)
+                )
+            } catch {
+                return ([], [], nil)
+            }
+        }
+
+        private func barcodeLookups(in images: [Data]) async -> [FoodLookupResult] {
+            guard foodFinderOpenFoodFactsEnabled, !images.isEmpty else { return [] }
+            let codes = await FoodFinderSignpost.measure("FoodFinder.barcodeScan") {
+                await Task.detached(priority: .userInitiated) {
+                    Array(Set(images.flatMap { FoodFinderBarcodeScan.codes(in: $0) }))
+                }.value
+            }
+            var results: [FoodLookupResult] = []
+            for code in codes {
+                if let product = await barcodeLookupResult(code) {
+                    results.append(product)
+                }
+            }
+            return results
+        }
+
+        private func barcodeLookupResult(_ barcode: String) async -> FoodLookupResult? {
+            guard let url = URL(string: openFoodFactsProductURL(for: barcode).absoluteString) else { return nil }
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.queryItems = [
+                URLQueryItem(
+                    name: "fields",
+                    value: "code,product_name,brands,nutriments,serving_size,serving_quantity,quantity,product_quantity,nutrition_data_completeness,image_url,url"
+                )
+            ]
+            guard let requestURL = components?.url else { return nil }
+            var request = URLRequest(url: requestURL)
+            request.timeoutInterval = 20
+            request.setValue("TrioFoodFinder/1.0 (https://github.com/pov-it/Trio)", forHTTPHeaderField: "User-Agent")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            do {
+                let data = try await dataWithOneTimeoutRetry(for: request)
+                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      Int(doubleValue(json["status"])) == 1,
+                      let product = json["product"] as? [String: Any]
+                else { return nil }
+                return openFoodFactsLookupResult(from: product, fallbackName: barcode)
+            } catch {
+                return nil
+            }
+        }
+
+        private func storedMeal(id: UUID) -> FoodAnalysisResult? {
+            if let currentResult, currentResult.id == id { return currentResult }
+            if let recent = recentResults.first(where: { $0.id == id }) { return recent }
+            return frequentMeals.first(where: { $0.id == id })
+        }
+
+        private func replaceStoredMeal(_ result: FoodAnalysisResult) {
+            var result = result
+            rescaleCarbEstimateBounds(&result)
+            if currentResult?.id == result.id {
+                currentResult = result
+            }
+            if let index = recentResults.firstIndex(where: { $0.id == result.id }) {
+                recentResults[index] = result
+                saveRecentResults()
+            }
+            if let index = frequentMeals.firstIndex(where: { $0.id == result.id }) {
+                frequentMeals[index] = result
+                saveFrequentMeals()
+            }
+        }
+
         // MARK: - Barcode Lookup (OpenFoodFacts)
 
         /// Scan entry point: look the product up and append it as a draft
@@ -2151,6 +2453,26 @@ extension AIInsights {
             )
         }
 
+        /// Camera entry point: a barcode seen while the camera stays open. Looks the product up and
+        /// appends it as a draft attachment, skipping barcodes that are already attached. No global
+        /// busy state or banner, so the camera keeps scanning.
+        @MainActor
+        func attachScannedBarcodeFromCamera(_ barcode: String) async -> AIInsights.CameraBarcodeOutcome {
+            if let existing = capturedBarcodeItems.first(where: { $0.barcode == barcode }) {
+                return .duplicate(existing.name)
+            }
+            guard let item = await fetchOpenFoodFactsItem(barcode: barcode) else {
+                errorMessage = nil
+                barcodeStatusMessage = nil
+                return .notFound
+            }
+            if let existing = capturedBarcodeItems.first(where: { $0.barcode == item.barcode }) {
+                return .duplicate(existing.name)
+            }
+            capturedBarcodeItems.append(item)
+            return .added(item.name)
+        }
+
         @MainActor
         func addIngredientFromBarcode(_ barcode: String) async {
             await attachScannedBarcode(barcode)
@@ -2169,7 +2491,7 @@ extension AIInsights {
                     return nil
                 }
                 components.queryItems = [
-                    URLQueryItem(name: "fields", value: "code,product_name,brands,nutriments,serving_size,serving_quantity,nutrition_data_completeness,image_url,url")
+                    URLQueryItem(name: "fields", value: "code,product_name,brands,nutriments,serving_size,serving_quantity,quantity,product_quantity,nutrition_data_completeness,image_url,url")
                 ]
                 guard let url = components.url else {
                     setBarcodeError(String(localized: "Invalid OpenFoodFacts URL.", comment: "Barcode error"))
@@ -2191,28 +2513,33 @@ extension AIInsights {
                     return nil
                 }
 
-                let name = stringValue(product["product_name"], fallback: String(localized: "Unknown Product", comment: "Unknown barcode product"))
-                let serving = stringValue(product["serving_size"], fallback: String(localized: "1 serving", comment: "Default food serving"))
-                let nutriments = product["nutriments"] as? [String: Any] ?? [:]
                 let resolvedCode = stringValue(product["code"], fallback: barcode)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-
-                var item = openFoodFactsLookupResult(from: product, fallbackName: name)
-                    .map { foodItem(from: $0, fallbackName: $0.name, existingPortion: serving) }
-                    ?? FoodItem(
-                        name: name,
-                        portion: serving,
-                        carbs: nutrientValue(["carbohydrates_serving", "carbohydrates_100g"], in: nutriments),
-                        fat: nutrientValue(["fat_serving", "fat_100g"], in: nutriments),
-                        protein: nutrientValue(["proteins_serving", "proteins_100g"], in: nutriments),
-                        fiber: nutrientValue(["fiber_serving", "fiber_100g"], in: nutriments),
-                        calories: nutrientValue(["energy-kcal_serving", "energy-kcal_100g"], in: nutriments),
-                        source: .openFoodFacts,
-                        sourceVerified: true
+                let code = resolvedCode.aiInsightsNilIfEmpty ?? barcode
+                let unknownName = String(localized: "Unknown Product", comment: "Unknown barcode product")
+                let facts = FoodFinderBarcodeProduct.facts(from: product, code: code, fallbackName: unknownName)
+                let lookup = openFoodFactsLookupResult(from: product, fallbackName: unknownName)
+                    ?? FoodLookupResult(
+                        sourceID: .openFoodFacts,
+                        name: facts.name,
+                        brand: facts.brand,
+                        portion: facts.referenceLabel,
+                        portionGrams: 100,
+                        carbs: facts.carbs,
+                        fat: facts.fat,
+                        protein: facts.protein,
+                        fiber: facts.fiber,
+                        calories: facts.calories,
+                        sourceURL: nil,
+                        verifiedScore: 0.6,
+                        imageURL: nil
                     )
-                item.barcode = resolvedCode.aiInsightsNilIfEmpty ?? barcode
-                item.sourceBrand = item.sourceBrand
-                    ?? stringValue(product["brands"], fallback: "").aiInsightsNilIfEmpty
+
+                // The scan is the ingredient's identity with per-100 numbers. The amount used is assigned later.
+                var item = foodItem(from: lookup, fallbackName: facts.name, existingPortion: facts.referenceLabel)
+                item.barcode = code
+                item.sourceBrand = item.sourceBrand ?? facts.brand
+                scannedBarcodeFacts[code] = facts
                 return item
             } catch {
                 setBarcodeError(String(localized: "Network error looking up barcode: \(error.localizedDescription)", comment: "Barcode error"))
@@ -2233,184 +2560,121 @@ extension AIInsights {
 
         // MARK: - Dictation
 
+        /// Live dictation: Apple's on-device speech puts the text in the prompt while the user talks. On stop, one
+        /// pass over the whole recording replaces the live text with a coherent version.
         @MainActor
         func toggleDictation() {
             guard !isTranscribingDictation else { return }
-            isDictating ? stopDictation() : startDictation()
+            if isDictating {
+                stopDictation()
+            } else {
+                startDictation()
+            }
         }
 
         @MainActor
         func stopDictation() {
-            if isUsingAIDictation {
-                stopAIDictationRecording()
-                return
-            }
-
-            let preservedText = foodDescription
-            audioEngine.stop()
-            recognitionRequest?.endAudio()
-            recognitionTask?.cancel()
-            if hasAudioTap {
-                audioEngine.inputNode.removeTap(onBus: 0)
-                hasAudioTap = false
-            }
-            recognitionRequest = nil
-            recognitionTask = nil
-            if foodDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               !preservedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                foodDescription = preservedText
-            }
+            guard isDictating, let session = liveDictation else { return }
             isDictating = false
+            isTranscribingDictation = true
+            Task { @MainActor in
+                await finishDictation(session)
+            }
         }
 
         @MainActor
         private func startDictation() {
-            if aiDictationEnabled, !effectiveDictationAPIKey.isEmpty {
-                startAIDictationRecording()
-                return
+            guard !isDictating, liveDictation == nil else { return }
+            let session = AIInsights.LiveDictationSession()
+            liveDictation = session
+            dictationBaseText = foodDescription
+            dictationWrittenText = nil
+            dictationUserEdited = false
+            session.onText = { [weak self] transcript in
+                self?.applyLiveDictation(transcript)
             }
-            startAppleDictation()
-        }
-
-        @MainActor
-        private func startAppleDictation() {
-            SFSpeechRecognizer.requestAuthorization { [weak self] status in
-                Task { @MainActor in
-                    guard let self else { return }
-                    guard status == .authorized else {
-                        self.errorMessage = String(localized: "Speech recognition permission is required for dictation.", comment: "Speech permission error")
-                        return
-                    }
-                    self.beginSpeechRecognition()
-                }
-            }
-        }
-
-        @MainActor
-        private func beginSpeechRecognition() {
-            stopDictation()
-
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.shouldReportPartialResults = true
-            recognitionRequest = request
-
-            let inputNode = audioEngine.inputNode
-            let format = inputNode.outputFormat(forBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                request.append(buffer)
-            }
-            hasAudioTap = true
-
-            recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if let result {
-                        self.foodDescription = result.bestTranscription.formattedString
-                    }
-                    if error != nil || result?.isFinal == true {
-                        self.stopDictation()
-                    }
-                }
-            }
-
-            do {
-                try AVAudioSession.sharedInstance().setCategory(.record, mode: .measurement, options: .duckOthers)
-                try AVAudioSession.sharedInstance().setActive(true, options: .notifyOthersOnDeactivation)
-                try audioEngine.start()
-                isDictating = true
-            } catch {
-                errorMessage = String(localized: "Could not start dictation: \(error.localizedDescription)", comment: "Dictation error")
-                stopDictation()
-            }
-        }
-
-        @MainActor
-        private func startAIDictationRecording() {
-            AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-                Task { @MainActor in
-                    guard let self else { return }
-                    guard granted else {
-                        self.errorMessage = String(localized: "Microphone permission is required for dictation.", comment: "Microphone permission error")
-                        return
-                    }
-                    self.beginAIDictationRecording()
-                }
-            }
-        }
-
-        @MainActor
-        private func beginAIDictationRecording() {
-            stopDictation()
-
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("foodfinder-dictation-\(UUID().uuidString).m4a")
-            let settings: [String: Any] = [
-                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-                AVSampleRateKey: 44_100,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
-            ]
-
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.duckOthers, .defaultToSpeaker])
-                try session.setActive(true, options: .notifyOthersOnDeactivation)
-                let recorder = try AVAudioRecorder(url: url, settings: settings)
-                recorder.prepareToRecord()
-                recorder.record()
-                aiAudioRecorder = recorder
-                aiDictationAudioURL = url
-                isUsingAIDictation = true
-                isDictating = true
-            } catch {
-                errorMessage = String(localized: "Could not start AI dictation: \(error.localizedDescription)", comment: "AI dictation start error")
-                startAppleDictation()
-            }
-        }
-
-        @MainActor
-        private func stopAIDictationRecording() {
-            aiAudioRecorder?.stop()
-            aiAudioRecorder = nil
-            isDictating = false
-            isUsingAIDictation = false
-            guard let url = aiDictationAudioURL else { return }
-            aiDictationAudioURL = nil
+            // Preparing can take a moment the first time, while the speech model is made ready.
             isTranscribingDictation = true
-
-            Task {
-                await transcribeAIDictationAudio(from: url)
+            errorMessage = nil
+            Task { @MainActor in
+                let started = await session.start()
+                isTranscribingDictation = false
+                if started {
+                    isDictating = true
+                } else {
+                    liveDictation = nil
+                    errorMessage = session.failureMessage
+                        ?? String(localized: "Could not start dictation.", comment: "Dictation error")
+                }
             }
         }
 
         @MainActor
-        private func transcribeAIDictationAudio(from url: URL) async {
+        private func composedDictationText(_ transcript: String) -> String {
+            let base = dictationBaseText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let spoken = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if base.isEmpty { return spoken }
+            if spoken.isEmpty { return dictationBaseText }
+            return base + " " + spoken
+        }
+
+        @MainActor
+        private func applyLiveDictation(_ transcript: String) {
+            if let written = dictationWrittenText, foodDescription != written {
+                // The user typed while dictating; do not overwrite it.
+                dictationUserEdited = true
+            }
+            guard !dictationUserEdited else { return }
+            let composed = composedDictationText(transcript)
+            dictationWrittenText = composed
+            foodDescription = composed
+        }
+
+        @MainActor
+        private func finishDictation(_ session: AIInsights.LiveDictationSession) async {
+            let url = await session.stop()
+            let live = session.latestTranscript
             defer {
                 isTranscribingDictation = false
-                try? FileManager.default.removeItem(at: url)
+                liveDictation = nil
+                if let url { try? FileManager.default.removeItem(at: url) }
             }
+            guard let url else { return }
 
-            do {
-                let audioData = try Data(contentsOf: url)
-                let transcript = try await AIServiceAdapter.transcribeAudio(
+            guard let full = await fullDictationTranscript(of: url)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !full.isEmpty
+            else { return }
+
+            if let written = dictationWrittenText, foodDescription != written { dictationUserEdited = true }
+            guard !dictationUserEdited else { return }
+            // Keep the live text if the full pass came back much shorter, which would mean it lost speech.
+            let liveCount = live.trimmingCharacters(in: .whitespacesAndNewlines).count
+            if liveCount > 40, full.count * 2 < liveCount { return }
+            foodDescription = composedDictationText(full)
+        }
+
+        /// One pass over the whole clip. Uses the AI dictation provider when the user turned that on in
+        /// the settings and the clip is small enough to send, otherwise Apple's on-device speech.
+        @MainActor
+        private func fullDictationTranscript(of url: URL) async -> String? {
+            if aiDictationEnabled, !effectiveDictationAPIKey.isEmpty,
+               let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int), size < 18_000_000,
+               let audioData = try? Data(contentsOf: url)
+            {
+                if let transcript = try? await AIServiceAdapter.transcribeAudio(
                     audioData: audioData,
-                    mimeType: "audio/mp4",
+                    mimeType: "audio/wav",
                     provider: effectiveDictationProviderType,
                     model: effectiveDictationModel,
                     baseURL: effectiveDictationBaseURL,
                     apiKey: effectiveDictationAPIKey,
                     languageHint: Locale.preferredLanguages.first ?? Locale.current.identifier
-                )
-                appendDictationTranscript(transcript)
-            } catch {
-                do {
-                    let fallback = try await transcribeWithAppleSpeechFile(url)
-                    appendDictationTranscript(fallback)
-                } catch {
-                    errorMessage = String(localized: "Could not transcribe dictation: \(error.localizedDescription)", comment: "Dictation transcription error")
+                ), !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return transcript
                 }
             }
+            return try? await AIInsights.DictationFileTranscriber.transcribe(fileAt: url)
         }
 
         private var effectiveDictationProviderType: AIProvider {
@@ -2431,49 +2695,6 @@ extension AIInsights {
             guard aiDictationUsesSeparateProvider else { return apiKey }
             let separateKey = aiDictationAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
             return separateKey.isEmpty ? apiKey : separateKey
-        }
-
-        @MainActor
-        private func appendDictationTranscript(_ transcript: String) {
-            let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty else { return }
-
-            let existing = foodDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            foodDescription = existing.isEmpty ? cleaned : "\(existing) \(cleaned)"
-        }
-
-        private func transcribeWithAppleSpeechFile(_ url: URL) async throws -> String {
-            try await requestAppleSpeechAuthorization()
-            return try await withCheckedThrowingContinuation { continuation in
-                guard let recognizer = speechRecognizer else {
-                    continuation.resume(throwing: AIServiceAdapter.AIError.parsingError("Speech recognizer is unavailable"))
-                    return
-                }
-                let request = SFSpeechURLRecognitionRequest(url: url)
-                request.shouldReportPartialResults = false
-                var didResume = false
-                recognizer.recognitionTask(with: request) { result, error in
-                    if let result, result.isFinal, !didResume {
-                        didResume = true
-                        continuation.resume(returning: result.bestTranscription.formattedString)
-                    } else if let error, !didResume {
-                        didResume = true
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-        }
-
-        private func requestAppleSpeechAuthorization() async throws {
-            try await withCheckedThrowingContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { status in
-                    if status == .authorized {
-                        continuation.resume()
-                    } else {
-                        continuation.resume(throwing: AIServiceAdapter.AIError.parsingError("Speech recognition permission is required"))
-                    }
-                }
-            }
         }
 
         // MARK: - Parsing Helpers
@@ -2499,66 +2720,34 @@ extension AIInsights {
             var candidates: [FoodAnalysisCandidate] = []
             var lastError: Error?
 
-            // Agentic path: run `count` tool-using agents CONCURRENTLY, all
-            // sharing one lookup cache so identical ingredient lookups (rice,
-            // broccoli, chicken …) hit the network only once across the ensemble.
-            // Only engages when the verified-lookup agent is enabled.
-            if isFoodLookupAgentEnabled {
-                let cache = FoodLookupCache()
-                candidates = await withTaskGroup(of: FoodAnalysisCandidate?.self) { group -> [FoodAnalysisCandidate] in
-                    for _ in 0 ..< count {
-                        group.addTask { [self] in
-                            do {
-                                let parsed = try await runAgenticAnalysis(
-                                    prompt: prompt,
-                                    imageData: imageData,
-                                    additionalImageData: additionalImageData,
-                                    cache: cache
-                                )
-                                return FoodAnalysisCandidate(parsed: parsed, rawResponse: "")
-                            } catch {
-                                return nil
-                            }
-                        }
-                    }
-                    var out: [FoodAnalysisCandidate] = []
-                    for await candidate in group { if let candidate { out.append(candidate) } }
-                    return out
-                }
-            }
-
-            // Web-search fallback (Gemini): if the database tool loop resolved
-            // nothing, try a grounding-only pass — useful for obscure dishes the
-            // food databases don't carry — before the plain legacy path.
-            if candidates.isEmpty, isFoodLookupAgentEnabled, providerType == .google {
-                do {
-                    let parsed = try await runGroundingOnlyAnalysis(
+            // One fast structured call, no tools. Source lookup continues after the meal is on screen.
+            // `count` stays 1 here: extra dose-guard samples used to block the first paint.
+            _ = count
+            do {
+                let response = try await FoodFinderSignpost.measure("FoodFinder.fastEstimate") {
+                    try await requestFoodAnalysis(
                         prompt: prompt,
                         imageData: imageData,
                         additionalImageData: additionalImageData
                     )
-                    candidates.append(FoodAnalysisCandidate(parsed: parsed, rawResponse: ""))
-                } catch {
-                    lastError = error
                 }
+                let parsed = parseFoodAnalysis(from: response)
+                if !parsed.items.isEmpty {
+                    candidates.append(FoodAnalysisCandidate(parsed: parsed, rawResponse: response))
+                }
+            } catch {
+                lastError = error
             }
 
-            // Fallback (agentic failed / unsupported) or aiEstimateOnly mode:
-            // the original sequential estimate-then-verify pipeline.
+            // If the fast call failed, run the plain estimate and a no-photo web pass together.
             if candidates.isEmpty {
-                for _ in 0 ..< count {
-                    do {
-                        let response = try await requestFoodAnalysis(
-                            prompt: prompt,
-                            imageData: imageData,
-                            additionalImageData: additionalImageData
-                        )
-                        var parsed = parseFoodAnalysis(from: response)
-                        parsed.items = await enrichFoodItemsWithLookup(parsed.items)
-                        candidates.append(FoodAnalysisCandidate(parsed: parsed, rawResponse: response))
-                    } catch {
-                        lastError = error
-                    }
+                let fallback = await requestParallelFoodFallbacks(
+                    prompt: prompt,
+                    imageData: imageData,
+                    additionalImageData: additionalImageData
+                )
+                if let fallback {
+                    candidates.append(fallback)
                 }
             }
 
@@ -2648,16 +2837,114 @@ extension AIInsights {
                 imageData: imageData,
                 additionalImageData: additionalImageData,
                 responseFormat: foodFinderResponseFormat,
-                disableThinking: true
+                disableThinking: true,
+                timeout: 20
             )
 
-            let response = try await AIServiceAdapter.send(
-                request: request,
-                provider: providerType,
-                baseURL: foodFinderBaseURL,
-                apiKey: apiKey
-            )
+            let response = try await sendFoodFinder(request)
             return response.text
+        }
+
+        /// Plain JSON estimate and a web-grounded pass, started together. The first usable meal wins.
+        private func requestParallelFoodFallbacks(
+            prompt: String,
+            imageData: Data?,
+            additionalImageData: [Data]
+        ) async -> FoodAnalysisCandidate? {
+            await withTaskGroup(of: FoodAnalysisCandidate?.self) { group in
+                group.addTask { [self] in
+                    do {
+                        let response = try await FoodFinderSignpost.measure("FoodFinder.plainFallback") {
+                            try await requestFoodAnalysis(
+                                prompt: prompt,
+                                imageData: imageData,
+                                additionalImageData: additionalImageData
+                            )
+                        }
+                        let parsed = parseFoodAnalysis(from: response)
+                        guard !parsed.items.isEmpty else { return nil }
+                        return FoodAnalysisCandidate(parsed: parsed, rawResponse: response)
+                    } catch {
+                        return nil
+                    }
+                }
+                if isFoodLookupAgentEnabled {
+                    group.addTask { [self] in
+                        do {
+                            let parsed = try await runAgenticAnalysis(
+                                prompt: prompt,
+                                imageData: imageData,
+                                additionalImageData: additionalImageData,
+                                cache: FoodLookupCache()
+                            )
+                            guard !parsed.items.isEmpty else { return nil }
+                            return FoodAnalysisCandidate(parsed: parsed, rawResponse: "")
+                        } catch {
+                            return nil
+                        }
+                    }
+                }
+                if providerType == .google {
+                    group.addTask { [self] in
+                        do {
+                            let parsed = try await FoodFinderSignpost.measure("FoodFinder.groundingFallback") {
+                                try await runGroundingOnlyAnalysis(
+                                    prompt: prompt,
+                                    imageData: nil,
+                                    additionalImageData: []
+                                )
+                            }
+                            guard !parsed.items.isEmpty else { return nil }
+                            return FoodAnalysisCandidate(parsed: parsed, rawResponse: "")
+                        } catch {
+                            return nil
+                        }
+                    }
+                }
+                for await candidate in group {
+                    if let candidate {
+                        group.cancelAll()
+                        return candidate
+                    }
+                }
+                return nil
+            }
+        }
+
+        private func sendFoodFinder(
+            _ request: AIServiceAdapter.AIRequest,
+            tools: [AIServiceAdapter.ToolSpec] = [],
+            geminiGrounding: Bool = false,
+            urlContext: Bool = false
+        ) async throws -> AIServiceAdapter.AIResponse {
+            let send = {
+                try await AIServiceAdapter.send(
+                    request: request,
+                    provider: self.providerType,
+                    baseURL: self.foodFinderBaseURL,
+                    apiKey: self.apiKey,
+                    tools: tools,
+                    geminiGrounding: geminiGrounding,
+                    urlContext: urlContext,
+                    includeServerSideToolInvocations: geminiGrounding || urlContext
+                )
+            }
+            do {
+                return try await send()
+            } catch {
+                guard isFoodFinderTimeout(error) else { throw error }
+                return try await send()
+            }
+        }
+
+        private func isFoodFinderTimeout(_ error: Error) -> Bool {
+            if let urlError = error as? URLError, urlError.code == .timedOut { return true }
+            if case let AIServiceAdapter.AIError.networkError(inner) = error {
+                if let urlError = inner as? URLError, urlError.code == .timedOut { return true }
+                let nsError = inner as NSError
+                return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut
+            }
+            return false
         }
 
         // MARK: - Agentic grounding loop
@@ -2698,10 +2985,11 @@ extension AIInsights {
 
         /// One agentic candidate: a ReAct loop where the model grounds itself via
         /// the search_food_database tool, then returns the final JSON meal.
-        /// Throws on failure so the caller can fall back. NOTE: Gemini rejects
-        /// combining Google Search grounding with function declarations in the
-        /// same request (HTTP 400), so this loop never enables grounding — web
-        /// search is offered separately via `runGroundingOnlyAnalysis`.
+        /// Gemini 3 can combine Google Search with function declarations when
+        /// `toolConfig.includeServerSideToolInvocations` is true. The scan path
+        /// does not use this loop: it shows one fast estimate, then looks up
+        /// sources in the background. Kept for a text fallback that still asks
+        /// the model to call `search_food_database`.
         private func runAgenticAnalysis(
             prompt: String,
             imageData: Data?,
@@ -2730,19 +3018,18 @@ extension AIInsights {
                     maxTokens: 2048,
                     imageData: round == 0 ? imageData : nil,
                     additionalImageData: round == 0 ? additionalImageData : [],
-                    responseFormat: nil,
-                    disableThinking: true
-                )
-                let response = try await AIServiceAdapter.send(
-                    request: request,
-                    provider: providerType,
-                    baseURL: foodFinderBaseURL,
-                    apiKey: apiKey,
-                    tools: tools,
-                    geminiGrounding: false
-                )
+                responseFormat: nil,
+                disableThinking: true,
+                timeout: 20
+            )
+            let response = try await sendFoodFinder(
+                request,
+                tools: tools,
+                geminiGrounding: providerType == .google,
+                urlContext: false
+            )
 
-                // No tool calls → treat as the final answer.
+            // No tool calls → treat as the final answer.
                 if response.toolCalls.isEmpty {
                     let parsed = parseFoodAnalysis(from: response.text)
                     guard !parsed.items.isEmpty else { throw AIServiceAdapter.AIError.noContent }
@@ -2798,26 +3085,23 @@ extension AIInsights {
                 imageData: nil,
                 additionalImageData: [],
                 responseFormat: nil,
-                disableThinking: true
+                disableThinking: true,
+                timeout: 20
             )
-            let finalResponse = try await AIServiceAdapter.send(
-                request: finalRequest,
-                provider: providerType,
-                baseURL: foodFinderBaseURL,
-                apiKey: apiKey,
+            let finalResponse = try await sendFoodFinder(
+                finalRequest,
                 tools: tools,
-                geminiGrounding: false
+                geminiGrounding: providerType == .google,
+                urlContext: false
             )
             let parsed = parseFoodAnalysis(from: finalResponse.text)
             guard !parsed.items.isEmpty else { throw AIServiceAdapter.AIError.noContent }
             return parsed
         }
 
-        /// Web-search grounded analysis (Gemini Google Search), used as a
-        /// fallback when the database tool loop can't resolve a meal — e.g. an
-        /// obscure restaurant or homemade dish the food databases don't carry.
-        /// Runs WITHOUT function tools, because Gemini forbids combining Google
-        /// Search grounding with function declarations in one request.
+        /// Web-search grounded analysis (Gemini Google Search and URL context).
+        /// Used when the fast estimate fails. Does not upload a photo when the
+        /// caller already has a name; pass `imageData` only for that failure path.
         private func runGroundingOnlyAnalysis(
             prompt: String,
             imageData: Data?,
@@ -2839,15 +3123,14 @@ extension AIInsights {
                 imageData: imageData,
                 additionalImageData: additionalImageData,
                 responseFormat: nil,
-                disableThinking: true
+                disableThinking: true,
+                timeout: 20
             )
-            let response = try await AIServiceAdapter.send(
-                request: request,
-                provider: providerType,
-                baseURL: foodFinderBaseURL,
-                apiKey: apiKey,
+            let response = try await sendFoodFinder(
+                request,
                 tools: [],
-                geminiGrounding: providerType == .google
+                geminiGrounding: providerType == .google,
+                urlContext: providerType == .google
             )
             let parsed = parseFoodAnalysis(from: response.text)
             guard !parsed.items.isEmpty else { throw AIServiceAdapter.AIError.noContent }
@@ -2932,42 +3215,18 @@ extension AIInsights {
             return parseFoodAnalysis(from: responseText).items.first
         }
 
-        private func lookupOpenFoodFactsResults(_ query: String) async throws -> [FoodLookupResult] {
-            guard var components = URLComponents(url: openFoodFactsSearchURL(), resolvingAgainstBaseURL: false) else {
-                return []
-            }
-            components.queryItems = [
-                URLQueryItem(name: "search_terms", value: query),
-                URLQueryItem(name: "fields", value: "code,product_name,brands,nutriments,serving_size,serving_quantity,nutrition_data_completeness,image_url,url"),
-                URLQueryItem(name: "page_size", value: "5"),
-                URLQueryItem(name: "json", value: "1")
-            ]
-            guard let url = components.url else { return [] }
-
-            var request = URLRequest(url: url)
-            let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-            request.setValue("TrioAIInsights/\(appVersion) (https://github.com/pov-it/Trio)", forHTTPHeaderField: "User-Agent")
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let products = json["products"] as? [[String: Any]]
-            else {
-                return []
-            }
-
-            return products.compactMap { openFoodFactsLookupResult(from: $0, fallbackName: query) }
+        private func lookupOpenFoodFactsResults(_ query: String, brand: String? = nil) async throws -> [FoodLookupResult] {
+            let products = try await FoodFinderSearchALicious.products(matching: query, brand: brand, langs: "nl")
+            return FoodFinderSearchALicious.lookupResults(from: products, fallbackName: query)
         }
 
+        /// Open Food Facts product as a per-100 reference. The numbers are never mixed with the label serving, and the
+        /// package size is not used, so scaling to the amount eaten always starts from 100 g/ml.
         private func openFoodFactsLookupResult(from product: [String: Any], fallbackName: String) -> FoodLookupResult? {
-            let name = stringValue(product["product_name"], fallback: fallbackName)
-            guard name != fallbackName || product["nutriments"] != nil else { return nil }
-            let serving = stringValue(product["serving_size"], fallback: String(localized: "1 serving", comment: "Default food serving"))
-            let nutriments = product["nutriments"] as? [String: Any] ?? [:]
-            let completeness = min(1, max(0.35, doubleValue(product["nutrition_data_completeness"])))
             let code = stringValue(product["code"], fallback: "")
-            let servingQuantity = doubleValue(product["serving_quantity"])
+            let facts = FoodFinderBarcodeProduct.facts(from: product, code: code, fallbackName: fallbackName)
+            guard facts.name != fallbackName || product["nutriments"] != nil else { return nil }
+            let completeness = min(1, max(0.35, doubleValue(product["nutrition_data_completeness"])))
             let sourceURL: URL? = {
                 if let raw = product["url"] as? String, let url = URL(string: raw) {
                     return url
@@ -2980,15 +3239,15 @@ extension AIInsights {
 
             return FoodLookupResult(
                 sourceID: .openFoodFacts,
-                name: name,
-                brand: stringValue(product["brands"], fallback: "").aiInsightsNilIfEmpty,
-                portion: serving,
-                portionGrams: gramsFromPortion(serving) ?? (servingQuantity > 0 ? servingQuantity : nil),
-                carbs: nutrientValue(["carbohydrates_serving", "carbohydrates_100g"], in: nutriments),
-                fat: nutrientValue(["fat_serving", "fat_100g"], in: nutriments),
-                protein: nutrientValue(["proteins_serving", "proteins_100g"], in: nutriments),
-                fiber: nutrientValue(["fiber_serving", "fiber_100g"], in: nutriments),
-                calories: nutrientValue(["energy-kcal_serving", "energy-kcal_100g"], in: nutriments),
+                name: facts.name,
+                brand: facts.brand,
+                portion: facts.referenceLabel,
+                portionGrams: 100,
+                carbs: facts.carbs,
+                fat: facts.fat,
+                protein: facts.protein,
+                fiber: facts.fiber,
+                calories: facts.calories,
                 sourceURL: sourceURL,
                 verifiedScore: completeness,
                 imageURL: (product["image_url"] as? String).flatMap(URL.init(string:))
@@ -3049,30 +3308,16 @@ extension AIInsights {
             )
         }
 
-        /// Base URL of Marijn's self-hosted Albert Heijn nutrition endpoint.
-        private static let foodFinderAHBaseURL = "https://foodfinder.pov-it.tech"
-
         /// Query the AH endpoint for a single ingredient. The parent parse step
-        /// already splits a composite meal ("volkoren boterham met huttekäse")
-        /// into individual `FoodItem`s, so each ingredient reaches this call on
-        /// its own — matching the endpoint's documented per-ingredient workflow.
+        /// already splits a composite meal into individual `FoodItem`s, so each
+        /// ingredient reaches this call on its own.
+        /// The published OpenAPI only accepts `token` as a query parameter, so the
+        /// secret stays there until the route documents an Authorization header.
         private func lookupAHResults(_ query: String) async throws -> [FoodLookupResult] {
             let token = foodFinderAHTokenTrimmed
             guard !token.isEmpty else { return [] }
-
-            var components = URLComponents(string: "\(Self.foodFinderAHBaseURL)/nutrition")
-            components?.queryItems = [
-                URLQueryItem(name: "q", value: query),
-                URLQueryItem(name: "limit", value: "5"),
-                URLQueryItem(name: "token", value: token)
-            ]
-            guard let url = components?.url else { return [] }
-
-            var request = URLRequest(url: url)
-            let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-            request.setValue("TrioAIInsights/\(appVersion) (https://github.com/pov-it/Trio)", forHTTPHeaderField: "User-Agent")
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-            request.timeoutInterval = 12
+            guard var request = FoodFinderAHRequest.nutritionRequest(query: query, token: token) else { return [] }
+            request.timeoutInterval = 20
 
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200,
@@ -3106,8 +3351,8 @@ extension AIInsights {
                 ? String(localized: "100 ml", comment: "AH default portion (ml)")
                 : String(localized: "100 g", comment: "AH default portion (g)")
 
-            // A `purchased` match means Marijn actually has (or recently had)
-            // this exact product in his kitchen — the strongest possible signal.
+            // A `purchased` match means this product is in the account's recent
+            // purchases — the strongest possible signal.
             // Boost the score so it outranks generic OpenFoodFacts/USDA hits,
             // but stay conservative on short single-word receipt-name matches
             // (`match == "name"`), which the endpoint flags as false-positive-prone.

@@ -24,10 +24,13 @@ extension AIInsights {
         var foodFinderLookupMode: FoodFinderLookupMode = .verifiedAgent
         var foodFinderOpenFoodFactsEnabled: Bool = true
         var foodFinderUSDAEnabled: Bool = false
+        var foodFinderAHEnabled: Bool = true
+        var foodFinderWebEnabled: Bool = true
         var foodFinderPreferredSource: FoodSourceID = .openFoodFacts
         var foodFinderDoseGuardEnabled: Bool = true
         var foodFinderDoseGuardSamples: Int = 2
         var foodFinderPhotoEngine: FoodFinderPhotoEnginePreference = .automatic
+        var foodFinderGeminiModel: String = AIProvider.geminiFoodFinderModel
         var foodFinderUSDAAPIKey: String = ""
         // Feature C: Albert Heijn recent-purchase token (secret → keychain key
         // `ai_foodfinder_ah_token`, mirrors the USDA key; never in TrioSettings).
@@ -66,10 +69,13 @@ extension AIInsights {
             foodFinderLookupMode = provider.settings.foodFinderLookupMode
             foodFinderOpenFoodFactsEnabled = provider.settings.foodFinderOpenFoodFactsEnabled
             foodFinderUSDAEnabled = provider.settings.foodFinderUSDAEnabled
+            foodFinderAHEnabled = provider.settings.foodFinderAHEnabled
+            foodFinderWebEnabled = provider.settings.foodFinderWebEnabled
             foodFinderPreferredSource = provider.settings.foodFinderPreferredSource
             foodFinderDoseGuardEnabled = provider.settings.foodFinderDoseGuardEnabled
             foodFinderDoseGuardSamples = min(3, max(1, provider.settings.foodFinderDoseGuardSamples))
             foodFinderPhotoEngine = provider.settings.foodFinderPhotoEngine
+            foodFinderGeminiModel = provider.settings.foodFinderGeminiModel
             locationContextEnabled = provider.settings.aiLocationContextEnabled
             healthKitCaffeineEnabled = provider.settings.aiHealthKitCaffeineEnabled
             healthKitAlcoholEnabled = provider.settings.aiHealthKitAlcoholEnabled
@@ -121,10 +127,13 @@ extension AIInsights {
             settings.foodFinderLookupMode = foodFinderLookupMode
             settings.foodFinderOpenFoodFactsEnabled = foodFinderOpenFoodFactsEnabled
             settings.foodFinderUSDAEnabled = foodFinderUSDAEnabled
+            settings.foodFinderAHEnabled = foodFinderAHEnabled
+            settings.foodFinderWebEnabled = foodFinderWebEnabled
             settings.foodFinderPreferredSource = foodFinderPreferredSource
             settings.foodFinderDoseGuardEnabled = foodFinderDoseGuardEnabled
             settings.foodFinderDoseGuardSamples = min(3, max(1, foodFinderDoseGuardSamples))
             settings.foodFinderPhotoEngine = foodFinderPhotoEngine
+            settings.foodFinderGeminiModel = foodFinderGeminiModel
             settings.aiLocationContextEnabled = locationContextEnabled
             settings.aiHealthKitCaffeineEnabled = healthKitCaffeineEnabled
             settings.aiHealthKitAlcoholEnabled = healthKitAlcoholEnabled

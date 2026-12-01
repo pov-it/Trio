@@ -86,6 +86,11 @@ extension AIInsights {
         var portionMultiplier: Double
         /// `FoodItem.basisUnit`; nil in snapshots stored before it was kept.
         var basisUnit: MeasurementUnit? = nil
+        /// Chosen source; nil in snapshots stored before sources were kept.
+        var source: FoodSourceID? = nil
+        /// Every source that contributed, with macros when the source had them.
+        var citations: [FoodSourceCitation] = []
+        var barcode: String? = nil
 
         init(
             name: String,
@@ -96,7 +101,10 @@ extension AIInsights {
             fiber: Double,
             calories: Double,
             portionMultiplier: Double = 1.0,
-            basisUnit: MeasurementUnit? = nil
+            basisUnit: MeasurementUnit? = nil,
+            source: FoodSourceID? = nil,
+            citations: [FoodSourceCitation] = [],
+            barcode: String? = nil
         ) {
             self.name = name
             self.portion = portion
@@ -107,6 +115,9 @@ extension AIInsights {
             self.calories = calories
             self.portionMultiplier = portionMultiplier
             self.basisUnit = basisUnit
+            self.source = source
+            self.citations = citations
+            self.barcode = barcode
         }
 
         init(item: FoodItem) {
@@ -119,7 +130,10 @@ extension AIInsights {
                 fiber: item.fiber,
                 calories: item.calories,
                 portionMultiplier: item.portionMultiplier,
-                basisUnit: item.basisUnit == .unknown ? nil : item.basisUnit
+                basisUnit: item.basisUnit == .unknown ? nil : item.basisUnit,
+                source: item.source,
+                citations: item.citations,
+                barcode: item.barcode
             )
         }
 
@@ -133,6 +147,9 @@ extension AIInsights {
             case calories
             case portionMultiplier
             case basisUnit
+            case source
+            case citations
+            case barcode
         }
 
         /// Every field is optional on decode: snapshots come from several earlier builds, and an unknown unit or a
@@ -149,6 +166,9 @@ extension AIInsights {
             let multiplier = container.lossyNumber(forKey: .portionMultiplier) ?? 1
             portionMultiplier = multiplier.isFinite && multiplier > 0 ? multiplier : 1
             basisUnit = container.lossyDecode(MeasurementUnit.self, forKey: .basisUnit)
+            source = container.lossyDecode(FoodSourceID.self, forKey: .source)
+            citations = (try? container.decodeIfPresent([FoodSourceCitation].self, forKey: .citations)) ?? []
+            barcode = container.lossyDecode(String.self, forKey: .barcode)
         }
 
         func toFoodItem() -> FoodItem {
@@ -160,7 +180,11 @@ extension AIInsights {
                 protein: protein,
                 fiber: fiber,
                 calories: calories,
-                portionMultiplier: portionMultiplier
+                portionMultiplier: portionMultiplier,
+                source: source ?? .aiEstimate,
+                barcode: barcode,
+                basisUnit: basisUnit ?? .unknown,
+                citations: citations
             )
         }
     }

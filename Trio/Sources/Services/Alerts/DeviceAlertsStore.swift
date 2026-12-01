@@ -14,21 +14,36 @@ final class DeviceAlertsStore: ObservableObject {
     @Published var configs: [DeviceAlertSeverityConfig]
     /// Per-tier snooze expirations keyed by `DeviceAlertSeverity.rawValue`.
     @Published var tierSnoozes: [String: Date]
+    /// Minutes without a successful loop before the not-looping alarm
+    /// escalates to Critical. `0` turns the Critical step off; the
+    /// Time-Sensitive reminders still fire.
+    @Published var notLoopingCriticalMinutes: Int
+
+    static let defaultNotLoopingCriticalMinutes = 60
+    static let notLoopingCriticalMinuteOptions: [Int] = [0] + Array(stride(from: 30, through: 180, by: 10))
 
     private let defaults: UserDefaults
     private let configsKey: String
     private let snoozesKey: String
+    private let notLoopingCriticalKey: String
 
     private var subscriptions = Set<AnyCancellable>()
 
     init(
         defaults: UserDefaults = .standard,
         configsKey: String = "trio.deviceAlertSeverityConfigs.v1",
-        snoozesKey: String = "trio.deviceAlertTierSnoozes.v1"
+        snoozesKey: String = "trio.deviceAlertTierSnoozes.v1",
+        notLoopingCriticalKey: String = "trio.notLoopingCriticalMinutes.v1"
     ) {
         self.defaults = defaults
         self.configsKey = configsKey
         self.snoozesKey = snoozesKey
+        self.notLoopingCriticalKey = notLoopingCriticalKey
+        if let stored = defaults.object(forKey: notLoopingCriticalKey) as? Int, stored >= 0 {
+            notLoopingCriticalMinutes = stored
+        } else {
+            notLoopingCriticalMinutes = Self.defaultNotLoopingCriticalMinutes
+        }
         let loaded = Self.decode([DeviceAlertSeverityConfig].self, from: defaults, key: configsKey) ?? []
         var seeded = loaded
         for severity in DeviceAlertSeverity.allCases
@@ -67,6 +82,14 @@ final class DeviceAlertsStore: ObservableObject {
             .dropFirst()
             .removeDuplicates()
             .sink { [weak self] value in self?.encode(value, to: self?.snoozesKey ?? "") }
+            .store(in: &subscriptions)
+        $notLoopingCriticalMinutes
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] value in
+                guard let self else { return }
+                self.defaults.set(value, forKey: self.notLoopingCriticalKey)
+            }
             .store(in: &subscriptions)
     }
 

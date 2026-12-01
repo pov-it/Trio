@@ -16,11 +16,12 @@ extension AIInsights {
 
         @State private var analyses: [MealEventAnalysis] = []
         @State private var isLoading = true
-        @State private var scale: MealResponseScale = .change
+        @State private var scale: MealResponseScale = .absolute
         @State private var showsSixHours = false
         @State private var includesDisturbed = false
+        @State private var showsMore = false
 
-        private var endMinute: Int { showsSixHours ? 360 : 240 }
+        private var endMinute: Int { showsSixHours ? 360 : 180 }
 
         private var loadKey: Set<UUID> { mealIDs.union(foodResultIDs) }
 
@@ -67,46 +68,182 @@ extension AIInsights {
         }
 
         @ViewBuilder private func content(_ summary: MealResponseSummary) -> some View {
-            if summary.isDisturbedOnly {
-                Label(disturbedNote(summary.leftOut), systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
-            }
-            StatTileGrid(items: statTiles(summary))
-            let needs = needTiles(summary)
-            if !needs.isEmpty {
-                StatTileGrid(items: needs)
+            metricRow(summary)
+
+            if summary.leftOut.mealBefore > 0 {
+                Text(String(localized: "Other carbs within 2h before", comment: "Meal response footnote when other carbs came first"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 8) {
-                Picker(String(localized: "Scale", comment: "Meal response scale picker"), selection: $scale) {
-                    Text(String(localized: "Change", comment: "Meal response scale: change from the start"))
-                        .tag(MealResponseScale.change)
-                    Text(String(localized: "Glucose", comment: "Meal response scale: measured glucose"))
-                        .tag(MealResponseScale.absolute)
+            DisclosureGroup(isExpanded: $showsMore) {
+                moreStats(summary)
+                    .padding(.top, 4)
+            } label: {
+                Text(String(localized: "More", comment: "Meal response: show the rest of the stats"))
+                    .font(.subheadline.weight(.semibold))
+            }
+            .tint(.secondary)
+
+            if !summary.curves.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(String(localized: "All meals", comment: "Meal response: chart across saved meals with percentile bands"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    MealResponseGlucoseChart(summary: summary, units: units, endMinute: endMinute)
+                        .frame(height: 190)
                 }
-                .pickerStyle(.segmented)
-                Toggle(String(localized: "6 h", comment: "Meal response toggle: show six hours"), isOn: $showsSixHours)
-                    .toggleStyle(.button)
-                    .font(.caption)
+                .padding(.top, 4)
             }
+        }
 
-            MealResponseGlucoseChart(summary: summary, units: units, endMinute: endMinute)
-                .frame(height: 190)
-
-            MealResponseInsulinChart(bars: summary.insulin)
-                .frame(height: 120)
-
-            if !summary.leftOut.isEmpty || includesDisturbed {
-                Toggle(
-                    String(localized: "Include disturbed meals", comment: "Meal response toggle: include meals with other carbs or gaps"),
-                    isOn: $includesDisturbed
+        private func metricRow(_ summary: MealResponseSummary) -> some View {
+            HStack(alignment: .top, spacing: 0) {
+                metricField(
+                    label: String(localized: "Peak", comment: "Meal response metric: peak glucose"),
+                    value: summary.medianPeakMgdl.map { glucoseText(Double($0)) } ?? "—",
+                    warning: peakIsOutOfRange(summary.medianPeakMgdl)
                 )
-                .font(.caption)
+                metricDivider
+                metricField(
+                    label: String(localized: "Rise", comment: "Meal response metric: rise from the start"),
+                    value: summary.medianRise.map { signedGlucose($0) } ?? "—"
+                )
+                metricDivider
+                metricField(
+                    label: String(localized: "Time in range", comment: "Meal response metric: time in range 0–4 h"),
+                    value: summary.medianInRange0to4h.map { "\($0)%" } ?? "—",
+                    warning: (summary.medianInRange0to4h ?? 100) < 70
+                )
             }
+        }
+
+        private var metricDivider: some View {
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(width: 1, height: 32)
+        }
+
+        private func metricField(label: String, value: String, warning: Bool = false) -> some View {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text(value)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(warning ? Color.orange : Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .accessibilityElement(children: .combine)
+        }
+
+        private func peakIsOutOfRange(_ mgdl: Int?) -> Bool {
+            guard let mgdl else { return false }
+            let limits = FoodFinderPostMealLimits.standard
+            return mgdl < limits.lowMgdl || mgdl > limits.highMgdl
+        }
+
+        private func moreStats(_ summary: MealResponseSummary) -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                statRow(String(localized: "Meals", comment: "Meal response row: meals counted"), "\(summary.includedCount)")
+                if let peak = summary.medianPeakMinute {
+                    statRow(String(localized: "Time to peak", comment: "Meal response row: minutes to the peak"), "\(peak) min")
+                }
+                if let back = summary.medianReturnToBaselineMinute {
+                    statRow(
+                        String(localized: "Back to start", comment: "Meal response row: minutes to return to the starting glucose"),
+                        "\(back) min"
+                    )
+                }
+                if summary.includedCount > 0 {
+                    statRow(
+                        String(localized: "Lows", comment: "Meal response row: meals with a low within 4 h"),
+                        "\(summary.lowCount)/\(summary.includedCount)",
+                        warning: summary.lowCount > 0
+                    )
+                    statRow(
+                        String(localized: "Corrections", comment: "Meal response row: meals with a manual correction"),
+                        "\(summary.correctionCount)/\(summary.includedCount)",
+                        warning: summary.correctionCount > 0
+                    )
+                }
+                let leftOut = summary.totalCount - summary.includedCount
+                if leftOut > 0 {
+                    statRow(String(localized: "Left out", comment: "Meal response row: meals not counted"), "\(leftOut)")
+                }
+                if let needed = summary.medianNeeded {
+                    statRow(
+                        String(localized: "Insulin the meal took", comment: "Meal response row: estimated insulin the meal took"),
+                        "\(unitsText(needed)) U"
+                    )
+                }
+                if let factor = summary.medianMealFactor {
+                    statRow(
+                        String(localized: "Compared with carb ratio", comment: "Meal response row: needed insulin relative to the carb ratio"),
+                        "×" + String(format: "%.2f", factor)
+                    )
+                }
+                if let perTen = summary.medianUnitsPer10g {
+                    statRow(
+                        String(localized: "Per 10 g carbs", comment: "Meal response row: needed insulin per 10 g carbs"),
+                        String(format: "%.2f U", perTen)
+                    )
+                }
+                if let currentCarbs, let estimate = summary.neededEstimate(forCarbs: currentCarbs) {
+                    statRow(
+                        String(
+                            format: String(localized: "This portion (%d g)", comment: "Meal response row: estimate for the current portion"),
+                            Int(currentCarbs.rounded())
+                        ),
+                        "≈ \(unitsText(estimate)) U"
+                    )
+                }
+                if let insulin = insulinLine(summary) {
+                    statRow(String(localized: "Insulin", comment: "Meal response row: insulin that was delivered"), insulin)
+                }
+                if !summary.leftOut.isEmpty || includesDisturbed {
+                    Toggle(
+                        String(localized: "Include other meals", comment: "Meal response toggle: include meals with other carbs or gaps"),
+                        isOn: $includesDisturbed
+                    )
+                    .font(.subheadline)
+                    .padding(.vertical, 8)
+                }
+                Toggle(String(localized: "Show 6 hours", comment: "Meal response toggle: show six hours"), isOn: $showsSixHours)
+                    .font(.subheadline)
+                    .padding(.vertical, 4)
+            }
+        }
+
+        private func statRow(_ label: String, _ value: String, warning: Bool = false) -> some View {
+            VStack(spacing: 0) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(label)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 12)
+                    Text(value)
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .multilineTextAlignment(.trailing)
+                        .foregroundStyle(warning ? Color.orange : Color.primary)
+                }
+                .padding(.vertical, 8)
+                Divider()
+            }
+        }
+
+        private func glucoseText(_ mgdl: Double) -> String {
+            if units == .mgdL {
+                return String(format: "%.0f %@", mgdl, units.rawValue)
+            }
+            let mmol = mgdl * Double(truncating: GlucoseUnits.exchangeRate as NSNumber)
+            return String(format: "%.1f %@", mmol, units.rawValue)
         }
 
         private func load() async {
