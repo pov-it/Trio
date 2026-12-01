@@ -803,6 +803,200 @@ extension AIInsights {
         }
     }
 
+    // MARK: - Barcode ingredients
+
+    /// A scanned package is an ingredient identity with nutrition per 100 g/ml. How much of it went into the dish is a
+    /// separate estimate, so the package size is never read as the portion.
+    enum FoodFinderBarcodeProduct {
+        struct Facts: Equatable, Sendable {
+            var code: String
+            var name: String
+            var brand: String?
+            /// "g" or "ml": only the label of the reference amount, the numbers are per 100 either way.
+            var unit: String
+            var carbs: Double
+            var fat: Double
+            var protein: Double
+            var fiber: Double
+            var calories: Double
+            /// Grams (or ml) of one labelled serving, when the label has one.
+            var servingGrams: Double?
+            /// Net content as printed, for display only (e.g. "100 ml").
+            var packageText: String?
+            var packageGrams: Double?
+
+            var referenceLabel: String { "100 \(unit)" }
+        }
+
+        static func facts(from product: [String: Any], code: String, fallbackName: String) -> Facts {
+            let nutriments = product["nutriments"] as? [String: Any] ?? [:]
+            let servingText = text(product["serving_size"])
+            let packageText = text(product["quantity"])
+            let servingGrams = number(product["serving_quantity"]).flatMap { $0 > 0 ? $0 : nil }
+                ?? servingText.flatMap { amount(in: $0) }
+            let packageGrams = number(product["product_quantity"]).flatMap { $0 > 0 ? $0 : nil }
+                ?? packageText.flatMap { amount(in: $0) }
+            let isLiquid = [packageText, servingText].contains { value in
+                guard let value else { return false }
+                return value.range(of: #"\d\s*(ml|cl|dl|l)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+            }
+
+            func per100(_ base: String) -> Double {
+                if let direct = number(nutriments["\(base)_100g"]), direct > 0 { return direct }
+                if let perServing = number(nutriments["\(base)_serving"]), perServing > 0, let grams = servingGrams, grams > 0 {
+                    return perServing / grams * 100
+                }
+                return 0
+            }
+            var kcal = per100("energy-kcal")
+            if kcal == 0 {
+                let kilojoules = per100("energy")
+                if kilojoules > 0 { kcal = kilojoules / 4.184 }
+            }
+
+            let rawName = text(product["product_name"]) ?? fallbackName
+            return Facts(
+                code: code,
+                name: cleanedName(rawName),
+                brand: text(product["brands"])?.components(separatedBy: ",").first?
+                    .trimmingCharacters(in: .whitespaces).aiInsightsNilIfEmpty,
+                unit: isLiquid ? "ml" : "g",
+                carbs: per100("carbohydrates"),
+                fat: per100("fat"),
+                protein: per100("proteins"),
+                fiber: per100("fiber"),
+                calories: kcal,
+                servingGrams: servingGrams,
+                packageText: packageText,
+                packageGrams: packageGrams
+            )
+        }
+
+        /// Product names often end in the net content ("... 100ml"). The model must not read that as the amount used.
+        static func cleanedName(_ name: String) -> String {
+            let stripped = name.replacingOccurrences(
+                of: #"\b\d+(?:[.,]\d+)?\s?(?:ml|cl|dl|l|g|gr|kg)\b"#,
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            let cleaned = stripped
+                .components(separatedBy: .whitespaces)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+                .trimmingCharacters(in: CharacterSet(charactersIn: " -,;:/"))
+            return cleaned.isEmpty ? name.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        }
+
+        private static func text(_ value: Any?) -> String? {
+            guard let string = value as? String else { return nil }
+            return string.trimmingCharacters(in: .whitespacesAndNewlines).aiInsightsNilIfEmpty
+        }
+
+        private static func number(_ value: Any?) -> Double? {
+            if let double = value as? Double { return double }
+            if let int = value as? Int { return Double(int) }
+            if let string = value as? String {
+                return Double(string.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+            }
+            if let number = value as? NSNumber { return number.doubleValue }
+            return nil
+        }
+
+        /// "330 ml", "1,5 l", "75 cl", "250 g", "1 kg" as grams or ml. Nil for anything else ("1 serving", "6 x 33 cl").
+        static func amount(in text: String) -> Double? {
+            let pattern = #"^\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gr|ml|cl|dl|l)\b"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+            let range = NSRange(text.startIndex ..< text.endIndex, in: text)
+            guard let match = regex.firstMatch(in: text, options: [], range: range),
+                  let valueRange = Range(match.range(at: 1), in: text),
+                  let unitRange = Range(match.range(at: 2), in: text),
+                  let value = Double(String(text[valueRange]).replacingOccurrences(of: ",", with: "."))
+            else { return nil }
+            switch text[unitRange].lowercased() {
+            case "kg", "l": return value * 1000
+            case "cl": return value * 10
+            case "dl": return value * 100
+            default: return value
+            }
+        }
+
+        /// Prompt block for both the cloud and the on-device estimator.
+        static func promptContext(items: [FoodItem], facts: [String: Facts]) -> String {
+            guard !items.isEmpty else { return "" }
+            let lines = items.map { item -> String in
+                let info = item.barcode.flatMap { facts[$0] }
+                let unit = info?.unit ?? "g"
+                var line = "- \(item.name)"
+                if let brand = item.sourceBrand?.trimmingCharacters(in: .whitespacesAndNewlines), !brand.isEmpty {
+                    line += " (\(brand))"
+                }
+                if let code = item.barcode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+                    line += "; barcode \(code)"
+                }
+                line += String(
+                    format: "; per 100 %@: carbs %.1fg, fat %.1fg, protein %.1fg, fiber %.1fg, %.0f kcal",
+                    unit, item.carbs, item.fat, item.protein, item.fiber, item.calories
+                )
+                if let serving = info?.servingGrams {
+                    line += String(format: "; label serving %.0f %@", serving, unit)
+                }
+                if let package = info?.packageText {
+                    line += "; package size \(package) (label only, NOT the amount used)"
+                }
+                return line
+            }
+            return """
+
+
+            SCANNED BARCODE PRODUCTS (verified nutrition per 100 g/ml). Each one is an INGREDIENT of this meal, identified by its barcode. \
+            The package size says nothing about how much was used or eaten. For each product, estimate the amount that actually ends up \
+            in this dish or is eaten, from the photos, the description and normal use (a splash of vinegar, a tablespoon of oil or a pinch of \
+            sauce is a few grams, not a whole bottle), and write that amount in grams in the item's portion, for example "1 tbsp (15 g)". \
+            Use the whole package only when the user says so or it is a single-serve item clearly eaten whole, such as a candy bar. \
+            Return every scanned product exactly once in items, using the product name as given and its barcode in the "barcode" field. \
+            Scale carbs, fat, protein, fiber and calories to your estimated portion (per-100 values x grams / 100). Never add a second copy.
+            \(lines.joined(separator: "\n"))
+            """
+        }
+
+        /// Turns a per-100 reference item into a meal item for the amount actually used.
+        /// The model's portion wins when it names grams; otherwise the grams are implied by its own calories or carbs,
+        /// then the label serving, then 100 g. The package size is never used.
+        static func assigning(scanned: FoodItem, facts: Facts?, estimate: FoodItem?) -> FoodItem {
+            let reference = scanned.basisAmount > 0 ? scanned.basisAmount : 100
+            let unit = facts?.unit ?? "g"
+
+            var grams: Double?
+            var portion: String?
+            if let estimate {
+                if let stated = FoodFinderPortions.grams(in: estimate.portion), stated > 0 {
+                    grams = stated
+                    portion = estimate.portion
+                } else if scanned.calories >= 20, estimate.calories > 0 {
+                    grams = estimate.calories / scanned.calories * reference
+                } else if scanned.carbs >= 5, estimate.carbs > 0 {
+                    grams = estimate.carbs / scanned.carbs * reference
+                }
+            }
+            if grams == nil, let serving = facts?.servingGrams, serving > 0 { grams = serving }
+            let resolved = min(2000, max(1, grams ?? 100))
+            let scale = resolved / reference
+
+            var item = scanned
+            item.id = estimate?.id ?? scanned.id
+            item.portion = portion ?? "\(Int(resolved.rounded())) \(unit)"
+            item.carbs = scanned.carbs * scale
+            item.fat = scanned.fat * scale
+            item.protein = scanned.protein * scale
+            item.fiber = scanned.fiber * scale
+            item.calories = scanned.calories * scale
+            item.basisUnit = unit == "ml" ? .milliliter : .gram
+            item.basisAmount = resolved
+            item.portionMultiplier = estimate?.portionMultiplier ?? scanned.portionMultiplier
+            return item
+        }
+    }
+
     enum FoodFinderBarcodeScan {
         /// EAN/UPC digits visible in a meal photo. Runs off the caller's actor; Vision does the decode.
         static func codes(in data: Data) -> [String] {

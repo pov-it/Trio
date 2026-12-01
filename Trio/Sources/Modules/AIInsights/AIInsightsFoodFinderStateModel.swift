@@ -368,6 +368,8 @@ extension AIInsights {
         /// meal. Scanning appends here; the meal is only created/updated when
         /// the user confirms (search / plus button).
         var capturedBarcodeItems: [FoodItem] = []
+        /// Per-100 label facts for the scanned products, keyed by barcode. Package size and serving live here, never in the portion.
+        var scannedBarcodeFacts: [String: FoodFinderBarcodeProduct.Facts] = [:]
         /// Convenience accessor mirroring the old single-image API. Returns
         /// the first image; setting nil clears the array.
         var capturedImageData: Data? {
@@ -836,12 +838,12 @@ extension AIInsights {
             guard !capturedBarcodeItems.isEmpty else { return items }
             var merged = items
             for scanned in capturedBarcodeItems {
+                let facts = scanned.barcode.flatMap { scannedBarcodeFacts[$0] }
                 if let idx = merged.firstIndex(where: { foodItemsRepresentSameProduct($0, scanned) }) {
-                    var replacement = scanned
-                    replacement.id = merged[idx].id
-                    merged[idx] = replacement
+                    // Verified per-100 numbers, scaled to the portion the estimator gave for this dish.
+                    merged[idx] = FoodFinderBarcodeProduct.assigning(scanned: scanned, facts: facts, estimate: merged[idx])
                 } else {
-                    merged.append(scanned)
+                    merged.append(FoodFinderBarcodeProduct.assigning(scanned: scanned, facts: facts, estimate: nil))
                 }
             }
             capturedBarcodeItems.removeAll()
@@ -869,33 +871,7 @@ extension AIInsights {
 
         /// Verified Open Food Facts facts for items already attached as draft chips.
         private func scannedBarcodePromptContext() -> String {
-            guard !capturedBarcodeItems.isEmpty else { return "" }
-            let lines = capturedBarcodeItems.map { item -> String in
-                var name = item.name
-                if let brand = item.sourceBrand?.trimmingCharacters(in: .whitespacesAndNewlines), !brand.isEmpty {
-                    name += " (\(brand))"
-                }
-                var line = "- \(name)"
-                if let code = normalizedBarcode(item.barcode) {
-                    line += "; barcode \(code)"
-                }
-                line += "; portion \(item.portion)"
-                line += String(
-                    format: "; carbs %.0fg, fat %.0fg, protein %.0fg, fiber %.0fg, %.0f kcal",
-                    item.adjustedCarbs,
-                    item.adjustedFat,
-                    item.adjustedProtein,
-                    item.adjustedFiber,
-                    item.adjustedCalories
-                )
-                return line
-            }
-            return """
-
-
-            SCANNED BARCODE PRODUCTS already attached to this meal draft (verified packaged-food data). Treat this as authoritative context for matching products in the photo or description. Include each scanned product in the JSON items using these macros unless the user clearly did not eat that product. Do not invent a second copy of the same barcode/product.
-            \(lines.joined(separator: "\n"))
-            """
+            FoodFinderBarcodeProduct.promptContext(items: capturedBarcodeItems, facts: scannedBarcodeFacts)
         }
 
         /// Merge any barcode attachments into a newly analyzed meal and
@@ -921,7 +897,13 @@ extension AIInsights {
         @MainActor
         private func finalizeMealFromBarcodeAttachments() {
             guard !capturedBarcodeItems.isEmpty else { return }
-            let items = capturedBarcodeItems
+            let items = capturedBarcodeItems.map { scanned in
+                FoodFinderBarcodeProduct.assigning(
+                    scanned: scanned,
+                    facts: scanned.barcode.flatMap { scannedBarcodeFacts[$0] },
+                    estimate: nil
+                )
+            }
             let names = items.map(\.name).joined(separator: ", ")
             let result = FoodAnalysisResult(
                 items: items,
@@ -2406,7 +2388,7 @@ extension AIInsights {
             components?.queryItems = [
                 URLQueryItem(
                     name: "fields",
-                    value: "code,product_name,brands,nutriments,serving_size,serving_quantity,nutrition_data_completeness,image_url,url"
+                    value: "code,product_name,brands,nutriments,serving_size,serving_quantity,quantity,product_quantity,nutrition_data_completeness,image_url,url"
                 )
             ]
             guard let requestURL = components?.url else { return nil }
@@ -2509,7 +2491,7 @@ extension AIInsights {
                     return nil
                 }
                 components.queryItems = [
-                    URLQueryItem(name: "fields", value: "code,product_name,brands,nutriments,serving_size,serving_quantity,nutrition_data_completeness,image_url,url")
+                    URLQueryItem(name: "fields", value: "code,product_name,brands,nutriments,serving_size,serving_quantity,quantity,product_quantity,nutrition_data_completeness,image_url,url")
                 ]
                 guard let url = components.url else {
                     setBarcodeError(String(localized: "Invalid OpenFoodFacts URL.", comment: "Barcode error"))
@@ -2531,28 +2513,33 @@ extension AIInsights {
                     return nil
                 }
 
-                let name = stringValue(product["product_name"], fallback: String(localized: "Unknown Product", comment: "Unknown barcode product"))
-                let serving = stringValue(product["serving_size"], fallback: String(localized: "1 serving", comment: "Default food serving"))
-                let nutriments = product["nutriments"] as? [String: Any] ?? [:]
                 let resolvedCode = stringValue(product["code"], fallback: barcode)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-
-                var item = openFoodFactsLookupResult(from: product, fallbackName: name)
-                    .map { foodItem(from: $0, fallbackName: $0.name, existingPortion: serving) }
-                    ?? FoodItem(
-                        name: name,
-                        portion: serving,
-                        carbs: nutrientValue(["carbohydrates_serving", "carbohydrates_100g"], in: nutriments),
-                        fat: nutrientValue(["fat_serving", "fat_100g"], in: nutriments),
-                        protein: nutrientValue(["proteins_serving", "proteins_100g"], in: nutriments),
-                        fiber: nutrientValue(["fiber_serving", "fiber_100g"], in: nutriments),
-                        calories: nutrientValue(["energy-kcal_serving", "energy-kcal_100g"], in: nutriments),
-                        source: .openFoodFacts,
-                        sourceVerified: true
+                let code = resolvedCode.aiInsightsNilIfEmpty ?? barcode
+                let unknownName = String(localized: "Unknown Product", comment: "Unknown barcode product")
+                let facts = FoodFinderBarcodeProduct.facts(from: product, code: code, fallbackName: unknownName)
+                let lookup = openFoodFactsLookupResult(from: product, fallbackName: unknownName)
+                    ?? FoodLookupResult(
+                        sourceID: .openFoodFacts,
+                        name: facts.name,
+                        brand: facts.brand,
+                        portion: facts.referenceLabel,
+                        portionGrams: 100,
+                        carbs: facts.carbs,
+                        fat: facts.fat,
+                        protein: facts.protein,
+                        fiber: facts.fiber,
+                        calories: facts.calories,
+                        sourceURL: nil,
+                        verifiedScore: 0.6,
+                        imageURL: nil
                     )
-                item.barcode = resolvedCode.aiInsightsNilIfEmpty ?? barcode
-                item.sourceBrand = item.sourceBrand
-                    ?? stringValue(product["brands"], fallback: "").aiInsightsNilIfEmpty
+
+                // The scan is the ingredient's identity with per-100 numbers. The amount used is assigned later.
+                var item = foodItem(from: lookup, fallbackName: facts.name, existingPortion: facts.referenceLabel)
+                item.barcode = code
+                item.sourceBrand = item.sourceBrand ?? facts.brand
+                scannedBarcodeFacts[code] = facts
                 return item
             } catch {
                 setBarcodeError(String(localized: "Network error looking up barcode: \(error.localizedDescription)", comment: "Barcode error"))
@@ -3233,14 +3220,13 @@ extension AIInsights {
             return FoodFinderSearchALicious.lookupResults(from: products, fallbackName: query)
         }
 
+        /// Open Food Facts product as a per-100 reference. The numbers are never mixed with the label serving, and the
+        /// package size is not used, so scaling to the amount eaten always starts from 100 g/ml.
         private func openFoodFactsLookupResult(from product: [String: Any], fallbackName: String) -> FoodLookupResult? {
-            let name = stringValue(product["product_name"], fallback: fallbackName)
-            guard name != fallbackName || product["nutriments"] != nil else { return nil }
-            let serving = stringValue(product["serving_size"], fallback: String(localized: "1 serving", comment: "Default food serving"))
-            let nutriments = product["nutriments"] as? [String: Any] ?? [:]
-            let completeness = min(1, max(0.35, doubleValue(product["nutrition_data_completeness"])))
             let code = stringValue(product["code"], fallback: "")
-            let servingQuantity = doubleValue(product["serving_quantity"])
+            let facts = FoodFinderBarcodeProduct.facts(from: product, code: code, fallbackName: fallbackName)
+            guard facts.name != fallbackName || product["nutriments"] != nil else { return nil }
+            let completeness = min(1, max(0.35, doubleValue(product["nutrition_data_completeness"])))
             let sourceURL: URL? = {
                 if let raw = product["url"] as? String, let url = URL(string: raw) {
                     return url
@@ -3253,15 +3239,15 @@ extension AIInsights {
 
             return FoodLookupResult(
                 sourceID: .openFoodFacts,
-                name: name,
-                brand: stringValue(product["brands"], fallback: "").aiInsightsNilIfEmpty,
-                portion: serving,
-                portionGrams: gramsFromPortion(serving) ?? (servingQuantity > 0 ? servingQuantity : nil),
-                carbs: nutrientValue(["carbohydrates_serving", "carbohydrates_100g"], in: nutriments),
-                fat: nutrientValue(["fat_serving", "fat_100g"], in: nutriments),
-                protein: nutrientValue(["proteins_serving", "proteins_100g"], in: nutriments),
-                fiber: nutrientValue(["fiber_serving", "fiber_100g"], in: nutriments),
-                calories: nutrientValue(["energy-kcal_serving", "energy-kcal_100g"], in: nutriments),
+                name: facts.name,
+                brand: facts.brand,
+                portion: facts.referenceLabel,
+                portionGrams: 100,
+                carbs: facts.carbs,
+                fat: facts.fat,
+                protein: facts.protein,
+                fiber: facts.fiber,
+                calories: facts.calories,
                 sourceURL: sourceURL,
                 verifiedScore: completeness,
                 imageURL: (product["image_url"] as? String).flatMap(URL.init(string:))

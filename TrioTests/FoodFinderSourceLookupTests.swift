@@ -341,3 +341,79 @@ struct FoodFinderSourceLookupTests {
         return data as Data
     }
 }
+
+@Suite("FoodFinder barcode ingredients")
+struct FoodFinderBarcodeIngredientTests {
+    private func vinegarProduct() throws -> [String: Any] {
+        let json = """
+        {"code":"8001234567890","product_name":"Aceto Balsamico di Modena 100ml","brands":"Acme","quantity":"100 ml",
+         "product_quantity":"100","serving_size":"15 ml","serving_quantity":15,
+         "nutriments":{"carbohydrates_100g":17,"fat_100g":0,"proteins_100g":0.5,"fiber_100g":0,"energy-kcal_100g":88}}
+        """
+        return try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    }
+
+    private func scannedItem(_ facts: AIInsights.FoodFinderBarcodeProduct.Facts) -> AIInsights.FoodItem {
+        AIInsights.FoodItem(
+            name: facts.name,
+            portion: facts.referenceLabel,
+            carbs: facts.carbs,
+            fat: facts.fat,
+            protein: facts.protein,
+            fiber: facts.fiber,
+            calories: facts.calories,
+            source: .openFoodFacts,
+            sourceVerified: true,
+            barcode: facts.code,
+            basisUnit: .gram,
+            basisAmount: 100
+        )
+    }
+
+    @Test("The package size stays out of the portion and the name")
+    func packageSizeIsNotThePortion() throws {
+        let facts = AIInsights.FoodFinderBarcodeProduct.facts(from: try vinegarProduct(), code: "8001234567890", fallbackName: "x")
+        #expect(facts.name == "Aceto Balsamico di Modena")
+        #expect(facts.packageGrams == 100)
+        #expect(facts.servingGrams == 15)
+        #expect(facts.carbs == 17)
+    }
+
+    @Test("A bottle of vinegar in a salad is the estimated amount, not 100 ml")
+    func estimatedPortionWins() throws {
+        let facts = AIInsights.FoodFinderBarcodeProduct.facts(from: try vinegarProduct(), code: "8001234567890", fallbackName: "x")
+        let estimate = AIInsights.FoodItem(
+            name: "Balsamic vinegar", portion: "1 tbsp (15 g)", carbs: 2, fat: 0, protein: 0, fiber: 0, calories: 14
+        )
+        let item = AIInsights.FoodFinderBarcodeProduct.assigning(scanned: scannedItem(facts), facts: facts, estimate: estimate)
+        #expect(item.portion == "1 tbsp (15 g)")
+        #expect(abs(item.carbs - 2.55) < 0.01)
+        #expect(item.carbs < 17)
+        #expect(item.id == estimate.id)
+    }
+
+    @Test("Without grams from the model the amount follows its calories, then the label serving")
+    func impliedAndDefaultPortions() throws {
+        let facts = AIInsights.FoodFinderBarcodeProduct.facts(from: try vinegarProduct(), code: "8001234567890", fallbackName: "x")
+        let vague = AIInsights.FoodItem(
+            name: "Balsamico", portion: "1 serving", carbs: 8, fat: 0, protein: 0, fiber: 0, calories: 44
+        )
+        let implied = AIInsights.FoodFinderBarcodeProduct.assigning(scanned: scannedItem(facts), facts: facts, estimate: vague)
+        #expect(abs(implied.basisAmount - 50) < 0.5)
+
+        let alone = AIInsights.FoodFinderBarcodeProduct.assigning(scanned: scannedItem(facts), facts: facts, estimate: nil)
+        #expect(alone.portion == "15 ml")
+    }
+
+    @Test("The prompt treats a scan as an ingredient and keeps the package size out of the amount")
+    func promptWording() throws {
+        let facts = AIInsights.FoodFinderBarcodeProduct.facts(from: try vinegarProduct(), code: "8001234567890", fallbackName: "x")
+        let prompt = AIInsights.FoodFinderBarcodeProduct.promptContext(
+            items: [scannedItem(facts)],
+            facts: [facts.code: facts]
+        )
+        #expect(prompt.contains("INGREDIENT"))
+        #expect(prompt.contains("NOT the amount used"))
+        #expect(prompt.contains("barcode 8001234567890"))
+    }
+}
