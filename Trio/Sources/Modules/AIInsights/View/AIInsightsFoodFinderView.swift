@@ -20,10 +20,10 @@ extension AIInsights {
         @State private var editingGramsItem: FoodItem?
         @State private var editingMultiplierItem: FoodItem?
         @State private var showMealMultiplierEditor = false
-        /// The ingredient whose portion track is open, so its row can grow and keep the track inside the list row.
-        @State private var activePortionDragItemID: UUID?
-        /// True while the whole-meal portion track is open, so the totals card can keep that track inside the list row.
-        @State private var mealPortionDragActive = false
+        /// Track drawn above the list, so a hold-and-drag scale is not clipped by the row.
+        @State private var portionTrackFrame: CGRect?
+        @State private var portionTrackMultiplier: Double = 1
+        @State private var portionTrackRange: ClosedRange<Double> = FoodFinderStateModel.mealPortionRange
         @State private var selectedSourceItem: FoodItem?
         @State private var keyboardLift: CGFloat = 0
 
@@ -38,7 +38,18 @@ extension AIInsights {
                 contentArea
                     .background(appState.trioBackgroundColor(for: colorScheme))
                 barcodeStatusBanner
+                if let portionTrackFrame {
+                    PortionDragTrack(
+                        multiplier: portionTrackMultiplier,
+                        range: portionTrackRange,
+                        onPhoto: false
+                    )
+                    .fixedSize()
+                    .allowsHitTesting(false)
+                    .position(x: portionTrackFrame.midX, y: portionTrackFrame.midY)
+                }
             }
+            .coordinateSpace(name: "foodFinderPortionTrack")
             // One bottom composer. The host's keyboard safe area is stripped
             // and this view ignores it, so the bar is lifted only by
             // `keyboardLift` (keyboard overlap minus the tab bar and home
@@ -181,7 +192,7 @@ extension AIInsights {
                 MultiplierAmountEditor(
                     title: item.name,
                     text: String(format: "%.2f", item.portionMultiplier),
-                    range: ingredientPortionRange(for: item.portionMultiplier)
+                    range: Self.ingredientPortionRange
                 ) { newValue in
                     state.updatePortion(for: item.id, multiplier: newValue)
                 }
@@ -459,8 +470,6 @@ extension AIInsights {
                 ForEach(result.items) { item in
                     foodItemRow(item)
                         .id(item.id)
-                        .padding(.vertical, activePortionDragItemID == item.id ? 80 : 0)
-                        .zIndex(activePortionDragItemID == item.id ? 1 : 0)
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
                             Button(String(localized: "Edit", comment: "Edit food item"), systemImage: "pencil") {
                                 editingFoodItem = item
@@ -841,7 +850,6 @@ extension AIInsights {
                 }
             }
             .padding(.horizontal)
-            .padding(.vertical, mealPortionDragActive ? 80 : 0)
             .background(
                 RoundedRectangle(cornerRadius: 12)
                     .fill(colorScheme == .dark ? Color.bgDarkerDarkBlue.opacity(0.8) : Color.white)
@@ -863,8 +871,9 @@ extension AIInsights {
                     onChange: { newValue in
                         state.updateMealPortion(multiplier: newValue)
                     },
-                    onActiveChange: { mealPortionDragActive = $0 },
-                    trackOnPhoto: false
+                    trackOnPhoto: false,
+                    showsInlineTrack: false,
+                    onTrackPresentation: presentPortionTrack
                 ) {
                     Text("×" + PortionDragTrack.label(multiplier))
                         .font(.subheadline.weight(.bold))
@@ -1103,19 +1112,14 @@ extension AIInsights {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     PortionDragControl(
                         multiplier: max(0.01, item.portionMultiplier),
-                        range: ingredientPortionRange(for: item.portionMultiplier),
+                        range: Self.ingredientPortionRange,
                         onTap: { editingGramsItem = item },
                         onChange: { newValue in
                             state.updatePortion(for: item.id, multiplier: newValue)
                         },
-                        onActiveChange: { active in
-                            if active {
-                                activePortionDragItemID = item.id
-                            } else if activePortionDragItemID == item.id {
-                                activePortionDragItemID = nil
-                            }
-                        },
-                        trackOnPhoto: false
+                        trackOnPhoto: false,
+                        showsInlineTrack: false,
+                        onTrackPresentation: presentPortionTrack
                     ) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(PortionDragTrack.label(item.adjustedCarbs))
@@ -1228,19 +1232,14 @@ extension AIInsights {
             HStack(spacing: 8) {
                 PortionDragControl(
                     multiplier: max(0.01, item.portionMultiplier),
-                    range: ingredientPortionRange(for: item.portionMultiplier),
+                    range: Self.ingredientPortionRange,
                     onTap: { editingMultiplierItem = item },
                     onChange: { newValue in
                         state.updatePortion(for: item.id, multiplier: newValue)
                     },
-                    onActiveChange: { active in
-                        if active {
-                            activePortionDragItemID = item.id
-                        } else if activePortionDragItemID == item.id {
-                            activePortionDragItemID = nil
-                        }
-                    },
-                    trackOnPhoto: false
+                    trackOnPhoto: false,
+                    showsInlineTrack: false,
+                    onTrackPresentation: presentPortionTrack
                 ) {
                     Text("×" + PortionDragTrack.label(item.portionMultiplier))
                         .font(.caption.weight(.bold))
@@ -1274,9 +1273,22 @@ extension AIInsights {
             }
         }
 
-        /// FoodFinder stores ingredient multipliers from 0.01 upward, with no 10× ceiling.
-        private func ingredientPortionRange(for multiplier: Double) -> ClosedRange<Double> {
-            0.01 ... max(100, multiplier)
+        /// FoodFinder stores ingredient multipliers from 0.01 upward. The ceiling stays fixed so a drag cannot shrink it.
+        private static let ingredientPortionRange: ClosedRange<Double> = 0.01 ... 1_000_000
+
+        private func presentPortionTrack(
+            frame: CGRect,
+            multiplier: Double,
+            range: ClosedRange<Double>,
+            visible: Bool
+        ) {
+            if visible {
+                portionTrackFrame = frame
+                portionTrackMultiplier = multiplier
+                portionTrackRange = range
+            } else if portionTrackFrame != nil {
+                portionTrackFrame = nil
+            }
         }
 
         /// Extract the first gram value from a free-form portion string. Matches

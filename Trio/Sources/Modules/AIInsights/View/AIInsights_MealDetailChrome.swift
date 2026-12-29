@@ -20,6 +20,10 @@ extension AIInsights {
         var onActiveChange: ((Bool) -> Void)?
         /// Photo controls draw a light track. Rows on a card draw a dark track.
         var trackOnPhoto: Bool = true
+        /// List rows clip overflow, so FoodFinder draws the track in a parent overlay instead.
+        var showsInlineTrack: Bool = true
+        /// Reports the control frame, live multiplier, range, and whether the hold is armed.
+        var onTrackPresentation: ((CGRect, Double, ClosedRange<Double>, Bool) -> Void)?
         @ViewBuilder var label: () -> Label
 
         @State private var armed = false
@@ -45,11 +49,22 @@ extension AIInsights {
                 .scaleEffect(pressed ? 1.06 : 1)
                 .overlay {
                     // Centered on the control itself, so it unfolds from under the finger.
-                    if armed {
+                    if armed, showsInlineTrack {
                         PortionDragTrack(multiplier: live, range: range, onPhoto: trackOnPhoto)
                             .fixedSize()
                             .allowsHitTesting(false)
                             .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
+                }
+                .background {
+                    GeometryReader { geo in
+                        Color.clear
+                            .onChange(of: armed) { _, _ in
+                                reportTrack(geo.frame(in: .named("foodFinderPortionTrack")))
+                            }
+                            .onChange(of: live) { _, _ in
+                                reportTrack(geo.frame(in: .named("foodFinderPortionTrack")))
+                            }
                     }
                 }
                 .contentShape(Rectangle())
@@ -162,6 +177,11 @@ extension AIInsights {
                     armed = true
                 }
             }
+        }
+
+        private func reportTrack(_ frame: CGRect) {
+            guard !showsInlineTrack else { return }
+            onTrackPresentation?(frame, live, range, armed)
         }
 
         /// Clears every touch flag. Only a real finger-lift may open the editor or the bolus calculator.
