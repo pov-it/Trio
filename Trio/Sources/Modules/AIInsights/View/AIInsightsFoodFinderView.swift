@@ -20,8 +20,10 @@ extension AIInsights {
         @State private var editingGramsItem: FoodItem?
         @State private var editingMultiplierItem: FoodItem?
         @State private var showMealMultiplierEditor = false
-        /// The ingredient whose portion track is open, so its row can draw above the rows around it.
+        /// The ingredient whose portion track is open, so its row can grow and keep the track inside the list row.
         @State private var activePortionDragItemID: UUID?
+        /// True while the whole-meal portion track is open, so the totals card can keep that track inside the list row.
+        @State private var mealPortionDragActive = false
         @State private var selectedSourceItem: FoodItem?
         @State private var keyboardLift: CGFloat = 0
 
@@ -179,7 +181,7 @@ extension AIInsights {
                 MultiplierAmountEditor(
                     title: item.name,
                     text: String(format: "%.2f", item.portionMultiplier),
-                    range: 0.1 ... 10
+                    range: ingredientPortionRange(for: item.portionMultiplier)
                 ) { newValue in
                     state.updatePortion(for: item.id, multiplier: newValue)
                 }
@@ -457,6 +459,7 @@ extension AIInsights {
                 ForEach(result.items) { item in
                     foodItemRow(item)
                         .id(item.id)
+                        .padding(.vertical, activePortionDragItemID == item.id ? 80 : 0)
                         .zIndex(activePortionDragItemID == item.id ? 1 : 0)
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
                             Button(String(localized: "Edit", comment: "Edit food item"), systemImage: "pencil") {
@@ -838,6 +841,7 @@ extension AIInsights {
                 }
             }
             .padding(.horizontal)
+            .padding(.vertical, mealPortionDragActive ? 80 : 0)
             .background(
                 RoundedRectangle(cornerRadius: 12)
                     .fill(colorScheme == .dark ? Color.bgDarkerDarkBlue.opacity(0.8) : Color.white)
@@ -859,6 +863,7 @@ extension AIInsights {
                     onChange: { newValue in
                         state.updateMealPortion(multiplier: newValue)
                     },
+                    onActiveChange: { mealPortionDragActive = $0 },
                     trackOnPhoto: false
                 ) {
                     Text("×" + PortionDragTrack.label(multiplier))
@@ -1097,8 +1102,8 @@ extension AIInsights {
 
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     PortionDragControl(
-                        multiplier: max(0.1, item.portionMultiplier),
-                        range: 0.1 ... 10,
+                        multiplier: max(0.01, item.portionMultiplier),
+                        range: ingredientPortionRange(for: item.portionMultiplier),
                         onTap: { editingGramsItem = item },
                         onChange: { newValue in
                             state.updatePortion(for: item.id, multiplier: newValue)
@@ -1222,8 +1227,8 @@ extension AIInsights {
             let base = portionGramsFromString(item.portion)
             HStack(spacing: 8) {
                 PortionDragControl(
-                    multiplier: max(0.1, item.portionMultiplier),
-                    range: 0.1 ... 10,
+                    multiplier: max(0.01, item.portionMultiplier),
+                    range: ingredientPortionRange(for: item.portionMultiplier),
                     onTap: { editingMultiplierItem = item },
                     onChange: { newValue in
                         state.updatePortion(for: item.id, multiplier: newValue)
@@ -1267,6 +1272,11 @@ extension AIInsights {
                     }
                 )
             }
+        }
+
+        /// FoodFinder stores ingredient multipliers from 0.01 upward, with no 10× ceiling.
+        private func ingredientPortionRange(for multiplier: Double) -> ClosedRange<Double> {
+            0.01 ... max(100, multiplier)
         }
 
         /// Extract the first gram value from a free-form portion string. Matches

@@ -434,6 +434,8 @@ extension AIInsights {
                         .scaledToFill()
                 }
                 .clipped()
+                // `clipped()` hides overflow but does not limit hit testing.
+                .contentShape(Rectangle())
         }
     }
 
