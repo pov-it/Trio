@@ -1051,12 +1051,9 @@ extension AIInsights {
         private var hero: some View {
             ZStack(alignment: .bottom) {
                 if let image = heroImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
+                    MealFilledPhoto(image: image)
                         .frame(maxWidth: .infinity)
                         .frame(height: 460)
-                        .clipped()
                         .contentShape(Rectangle())
                         .onTapGesture { showPhoto = true }
                         .accessibilityAddTraits(.isButton)
@@ -1927,9 +1924,7 @@ extension AIInsights {
 
         @ViewBuilder private var photoView: some View {
             if let photo {
-                Image(uiImage: photo)
-                    .resizable()
-                    .scaledToFill()
+                MealFilledPhoto(image: photo)
             } else {
                 LinearGradient(
                     colors: [Color.blue.opacity(0.35), Color.teal.opacity(0.3)],

@@ -421,6 +421,22 @@ extension AIInsights {
         }
     }
 
+    /// Fills the proposed frame and crops overflow. A wide photo used with `scaledToFill`
+    /// otherwise reports a layout width larger than the screen, which pushes trailing buttons off-screen.
+    struct MealFilledPhoto: View {
+        let image: UIImage
+
+        var body: some View {
+            Color.clear
+                .overlay {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
+        }
+    }
+
     struct MealPhotoViewer: View {
         let image: UIImage
         let title: String
@@ -468,6 +484,47 @@ extension AIInsights {
                     )
                 }
             }
+        }
+    }
+
+    struct MultiplierAmountEditor: View {
+        let title: String
+        @State var text: String
+        var range: ClosedRange<Double>
+        var onSave: (Double) -> Void
+        @Environment(\.dismiss) private var dismiss
+
+        var body: some View {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("1", text: $text)
+                            .keyboardType(.decimalPad)
+                    } header: {
+                        Text(title)
+                    } footer: {
+                        Text(String(localized: "Type a portion multiplier, or hold and drag the portion control.", comment: "Portion multiplier editor footer"))
+                    }
+                }
+                .navigationTitle(String(localized: "Portion", comment: "Portion multiplier editor title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(String(localized: "Cancel", comment: "Cancel multiplier edit")) { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(String(localized: "Done", comment: "Save multiplier edit")) {
+                            let parsed = Double(text.replacingOccurrences(of: ",", with: ".")) ?? 0
+                            let clamped = min(range.upperBound, max(range.lowerBound, parsed))
+                            if parsed > 0 {
+                                onSave(clamped)
+                            }
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.height(220)])
         }
     }
 

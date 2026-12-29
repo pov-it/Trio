@@ -119,9 +119,7 @@ extension AIInsights {
                     ForEach(Array(state.capturedImages.enumerated()), id: \.offset) { idx, data in
                         if let img = UIImage(data: data) {
                             ZStack(alignment: .topTrailing) {
-                                Image(uiImage: img)
-                                    .resizable()
-                                    .scaledToFill()
+                                MealFilledPhoto(image: img)
                                     .frame(height: 110)
                                     .frame(maxWidth: .infinity)
                                     .clipShape(RoundedRectangle(cornerRadius: 12))

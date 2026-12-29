@@ -18,6 +18,10 @@ extension AIInsights {
         @FocusState private var isLibrarySearchFocused: Bool
         @State private var editingFoodItem: FoodItem?
         @State private var editingGramsItem: FoodItem?
+        @State private var editingMultiplierItem: FoodItem?
+        @State private var showMealMultiplierEditor = false
+        /// The ingredient whose portion track is open, so its row can draw above the rows around it.
+        @State private var activePortionDragItemID: UUID?
         @State private var selectedSourceItem: FoodItem?
         @State private var keyboardLift: CGFloat = 0
 
@@ -169,6 +173,24 @@ extension AIInsights {
             .sheet(item: $editingGramsItem) { item in
                 GramAmountEditor(name: item.name, text: PortionDragTrack.label(item.adjustedCarbs)) { newValue in
                     state.setAdjustedCarbs(for: item.id, carbs: newValue)
+                }
+            }
+            .sheet(item: $editingMultiplierItem) { item in
+                MultiplierAmountEditor(
+                    title: item.name,
+                    text: String(format: "%.2f", item.portionMultiplier),
+                    range: 0.1 ... 10
+                ) { newValue in
+                    state.updatePortion(for: item.id, multiplier: newValue)
+                }
+            }
+            .sheet(isPresented: $showMealMultiplierEditor) {
+                MultiplierAmountEditor(
+                    title: String(localized: "Whole meal", comment: "Whole-meal portion editor title"),
+                    text: String(format: "%.2f", state.currentResult?.appliedMealPortionMultiplier ?? 1),
+                    range: FoodFinderStateModel.mealPortionRange
+                ) { newValue in
+                    state.updateMealPortion(multiplier: newValue)
                 }
             }
         }
@@ -435,6 +457,7 @@ extension AIInsights {
                 ForEach(result.items) { item in
                     foodItemRow(item)
                         .id(item.id)
+                        .zIndex(activePortionDragItemID == item.id ? 1 : 0)
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
                             Button(String(localized: "Edit", comment: "Edit food item"), systemImage: "pencil") {
                                 editingFoodItem = item
@@ -519,12 +542,9 @@ extension AIInsights {
             Group {
                 if let image = UIImage(data: imageData) {
                     ZStack(alignment: .bottomLeading) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
+                        MealFilledPhoto(image: image)
                             .frame(maxWidth: .infinity)
                             .aspectRatio(1.45, contentMode: .fit)
-                            .clipped()
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text(mealTitle(for: result))
@@ -824,42 +844,39 @@ extension AIInsights {
             )
         }
 
-        /// Scales the whole meal at once, so a bigger or smaller plate of the same dish is one tap.
+        /// Scales the whole meal at once. Hold and drag, matching the meal-detail portion control.
         private func mealPortionControl(_ result: FoodAnalysisResult) -> some View {
-            let multiplier = result.mealPortionMultiplier ?? 1
-            let range = FoodFinderStateModel.mealPortionRange
-            let step = FoodFinderStateModel.mealPortionStep
+            let multiplier = result.appliedMealPortionMultiplier
             return HStack(spacing: 10) {
                 Text(String(localized: "Portion", comment: "FoodFinder whole-meal portion label"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                Button {
-                    state.updateMealPortion(multiplier: multiplier - step)
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.title3)
-                }
-                .buttonStyle(.borderless)
-                .disabled(multiplier <= range.lowerBound)
-                .accessibilityLabel(String(localized: "Smaller portion", comment: "FoodFinder whole-meal portion minus"))
-
-                EditableMultiplierField(
+                PortionDragControl(
                     multiplier: multiplier,
-                    onCommit: { newValue in
+                    range: FoodFinderStateModel.mealPortionRange,
+                    onTap: { showMealMultiplierEditor = true },
+                    onChange: { newValue in
                         state.updateMealPortion(multiplier: newValue)
-                    }
-                )
-
-                Button {
-                    state.updateMealPortion(multiplier: multiplier + step)
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.title3)
+                    },
+                    trackOnPhoto: false
+                ) {
+                    Text("×" + PortionDragTrack.label(multiplier))
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 }
-                .buttonStyle(.borderless)
-                .disabled(multiplier >= range.upperBound)
-                .accessibilityLabel(String(localized: "Larger portion", comment: "FoodFinder whole-meal portion plus"))
+                .accessibilityLabel(
+                    String(
+                        localized: "Meal portion. Hold and drag up or down to change it. Tap to type a multiplier.",
+                        comment: "FoodFinder whole-meal portion drag control"
+                    )
+                )
             }
         }
 
@@ -1086,6 +1103,13 @@ extension AIInsights {
                         onChange: { newValue in
                             state.updatePortion(for: item.id, multiplier: newValue)
                         },
+                        onActiveChange: { active in
+                            if active {
+                                activePortionDragItemID = item.id
+                            } else if activePortionDragItemID == item.id {
+                                activePortionDragItemID = nil
+                            }
+                        },
                         trackOnPhoto: false
                     ) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -1191,43 +1215,47 @@ extension AIInsights {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
 
-        /// Portion editor: minus / "1.00×" multiplier / plus, with an
-        /// optional separate grams field on the right if the original portion
-        /// description contained a gram value. Both controls map to the same
-        /// underlying `portionMultiplier`, so editing grams keeps the
-        /// multiplier in sync and vice versa.
+        /// Ingredient portion: hold-and-drag multiplier, plus an absolute grams field.
+        /// Both map to the same `portionMultiplier`, so editing grams keeps the multiplier in sync.
         @ViewBuilder
         private func portionControl(for item: FoodItem) -> some View {
             let base = portionGramsFromString(item.portion)
             HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Button {
-                        let new = max(0.1, item.portionMultiplier - 0.25)
-                        state.updatePortion(for: item.id, multiplier: new)
-                    } label: {
-                        Image(systemName: "minus.circle")
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .contentShape(Rectangle())
-
-                    // Tap the factor to type any value directly (not just ±0.25 steps).
-                    EditableMultiplierField(
-                        multiplier: item.portionMultiplier,
-                        onCommit: { newValue in
-                            state.updatePortion(for: item.id, multiplier: newValue)
+                PortionDragControl(
+                    multiplier: max(0.1, item.portionMultiplier),
+                    range: 0.1 ... 10,
+                    onTap: { editingMultiplierItem = item },
+                    onChange: { newValue in
+                        state.updatePortion(for: item.id, multiplier: newValue)
+                    },
+                    onActiveChange: { active in
+                        if active {
+                            activePortionDragItemID = item.id
+                        } else if activePortionDragItemID == item.id {
+                            activePortionDragItemID = nil
                         }
-                    )
-
-                    Button {
-                        state.updatePortion(for: item.id, multiplier: item.portionMultiplier + 0.25)
-                    } label: {
-                        Image(systemName: "plus.circle")
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .contentShape(Rectangle())
+                    },
+                    trackOnPhoto: false
+                ) {
+                    Text("×" + PortionDragTrack.label(item.portionMultiplier))
+                        .font(.caption.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 }
+                .accessibilityLabel(
+                    String(
+                        format: String(
+                            localized: "%@ portion. Hold and drag up or down to change it. Tap to type a multiplier.",
+                            comment: "FoodFinder ingredient portion drag control"
+                        ),
+                        item.name
+                    )
+                )
 
                 // Absolute gram entry — always available. When the portion has
                 // a gram anchor the value scales the macros; otherwise the typed
@@ -2347,69 +2375,6 @@ private struct EditableDoubleField: View {
     private func commit() {
         let normalized = text.replacingOccurrences(of: ",", with: ".")
         if let value = Double(normalized), value >= 0 {
-            onCommit(value)
-        } else {
-            syncText()
-        }
-    }
-}
-
-/// Editable portion-multiplier field. Shows "X.XX×" and, when tapped, lets the
-/// user type any factor directly instead of being limited to ±0.25 steps.
-/// Shared by FoodFinder and the saved-meal sheet so both portion rows behave the same.
-struct EditableMultiplierField: View {
-    let multiplier: Double
-    let onCommit: (Double) -> Void
-
-    @State private var text: String = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        HStack(spacing: 1) {
-            TextField("", text: $text)
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.center)
-                .font(.caption.monospacedDigit())
-                .focused($focused)
-                .frame(width: 38)
-                .onAppear { syncText() }
-                .onChange(of: multiplier) {
-                    if !focused { syncText() }
-                }
-                .onChange(of: focused) {
-                    if !focused { commit() }
-                }
-                .onSubmit { focused = false }
-            Text("×")
-                .font(.caption.monospacedDigit())
-                .foregroundColor(.secondary)
-        }
-        .padding(.vertical, 2)
-        .padding(.horizontal, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(focused ? Color.accentColor : Color.clear, lineWidth: 1)
-        )
-        .toolbar {
-            if focused {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button(String(localized: "Done", comment: "Dismiss keyboard")) {
-                        focused = false
-                    }
-                    .bold()
-                }
-            }
-        }
-    }
-
-    private func syncText() {
-        text = String(format: "%.2f", multiplier)
-    }
-
-    private func commit() {
-        let normalized = text.replacingOccurrences(of: ",", with: ".")
-        if let value = Double(normalized), value > 0 {
             onCommit(value)
         } else {
             syncText()
