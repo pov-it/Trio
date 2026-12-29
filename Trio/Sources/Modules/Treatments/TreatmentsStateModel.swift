@@ -392,7 +392,8 @@ extension Treatments {
             carbs = min(Self.wholeGrams(handoff.carbs), maxCarbs)
             fat = min(Self.wholeGrams(handoff.fat), maxFat)
             protein = min(Self.wholeGrams(handoff.protein), maxProtein)
-            note = String(handoff.note.prefix(25))
+            // FoodFinder meal names and item lists need more than the short manual note field so Nightscout can keep them.
+            note = String(handoff.note.prefix(180))
             // `date` stays as it is: `handoff.createdAt` is when FoodFinder sent the meal, and any `date` more
             // than a second away from `defaultDate` makes the calculator treat the meal as backdated and leave
             // its carbs out of the recommendation.

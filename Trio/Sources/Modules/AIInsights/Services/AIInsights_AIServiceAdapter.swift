@@ -22,6 +22,9 @@ extension AIInsights {
             /// `additionalImageData`, to the final user message.
             var imageData: Data? = nil
             var additionalImageData: [Data] = []
+            /// Short meal video, including its audio track, sent as one inline Gemini part.
+            var videoData: Data? = nil
+            var videoMimeType: String = "video/mp4"
             var responseFormat: [String: Any]? = nil
             /// When true, minimize Gemini thinking using the model generation's supported API.
             /// Thinking models otherwise spend the output-token budget on hidden
@@ -502,6 +505,14 @@ extension AIInsights {
                                 ]
                             ], at: 0)
                         }
+                        if let video = request.videoData, !video.isEmpty {
+                            parts.insert([
+                                "inline_data": [
+                                    "mime_type": request.videoMimeType,
+                                    "data": video.base64EncodedString()
+                                ]
+                            ], at: 0)
+                        }
                     }
                 }
 
@@ -651,6 +662,7 @@ extension AIInsights {
         private static func usesModernGeminiParameters(model: String, baseURL: String) -> Bool {
             let identifier = "\(model) \(baseURL)".lowercased()
             return identifier.contains("gemini-flash-latest")
+                || identifier.contains("gemini-4")
                 || identifier.contains("gemini-3.8")
                 || identifier.contains("gemini-3.6-")
                 || identifier.contains("gemini-3.5-flash-lite")
@@ -665,7 +677,7 @@ extension AIInsights {
             if identifier.contains("gemini-flash-latest") {
                 return nil
             }
-            if identifier.contains("gemini-3.8") {
+            if identifier.contains("gemini-4") || identifier.contains("gemini-3.8") {
                 return ["thinkingLevel": "LOW"]
             }
             if identifier.contains("gemini-3.") {

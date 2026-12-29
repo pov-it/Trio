@@ -209,9 +209,21 @@ enum AIInsights {
         /// Canonical Google Gemini Flash alias. Chat still defaults here.
         static let geminiFlashLatest = "gemini-flash-latest"
 
-        /// FoodFinder vision model. `gemini-3.8-flash` thinks at MEDIUM unless the request sets LOW.
-        /// MINIMAL is rejected by this model. Override with `foodFinderGeminiModel` in settings.
-        static let geminiFoodFinderModel = "gemini-3.8-flash"
+        /// Previous FoodFinder default. A saved copy of this id is treated as unset so Neon becomes the default.
+        static let geminiFoodFinderPreviousDefault = "gemini-3.8-flash"
+
+        /// FoodFinder vision model. `gemini-4-neon` accepts LOW, MEDIUM, HIGH, and XHIGH.
+        /// MINIMAL and thinkingBudget are rejected. Override with `foodFinderGeminiModel` in settings.
+        static let geminiFoodFinderModel = "gemini-4-neon"
+
+        /// Empty, the flash alias, and the previous FoodFinder default all mean "use Neon".
+        static func resolvedFoodFinderGeminiModel(_ configured: String) -> String {
+            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == geminiFlashLatest || trimmed == geminiFoodFinderPreviousDefault {
+                return geminiFoodFinderModel
+            }
+            return trimmed
+        }
 
         static func geminiGenerateContentURL(model: String) -> String {
             "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent"

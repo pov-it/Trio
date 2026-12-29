@@ -236,7 +236,8 @@ extension AIInsights {
 
             var entries: [(String, Data)] = [
                 ("meals.json", json),
-                ("meals.csv", csv)
+                ("meals.csv", csv),
+                ("items.csv", itemsCSVData(rows: rows, timeZone: options.timeZone))
             ]
             entries.append(contentsOf: photoFiles)
             try ZipStore.write(entries: entries, to: zipURL)
@@ -333,6 +334,65 @@ extension AIInsights {
             }
             let text = lines.joined(separator: "\n") + "\n"
             return Data(text.utf8)
+        }
+
+        /// One row per ingredient, keyed by meal id and meal time, for later comparison with glucose curves.
+        static func itemsCSVData(rows: [ExportMeal], timeZone: TimeZone) -> Data {
+            let header = [
+                "meal_id",
+                "timestamp",
+                "meal_title",
+                "item_name",
+                "portion",
+                "portion_multiplier",
+                "carbs",
+                "fat",
+                "protein",
+                "fiber",
+                "kcal",
+                "barcode",
+                "photo_filename"
+            ]
+            var lines = [header.joined(separator: ",")]
+            for meal in rows {
+                let encoded = meal.encoded(timeZone: timeZone)
+                if meal.items.isEmpty {
+                    lines.append([
+                        csvEscape(encoded.id),
+                        csvEscape(encoded.timestamp),
+                        csvEscape(encoded.title ?? ""),
+                        "",
+                        "",
+                        encoded.portionMultiplier.map(csvNumber) ?? "",
+                        csvNumber(encoded.carbs),
+                        csvNumber(encoded.fat),
+                        csvNumber(encoded.protein),
+                        csvNumber(encoded.fiber),
+                        csvNumber(encoded.kcal),
+                        "",
+                        csvEscape(encoded.photoFilename ?? "")
+                    ].joined(separator: ","))
+                    continue
+                }
+                for item in meal.items {
+                    lines.append([
+                        csvEscape(encoded.id),
+                        csvEscape(encoded.timestamp),
+                        csvEscape(encoded.title ?? ""),
+                        csvEscape(item.name),
+                        csvEscape(item.portion),
+                        csvNumber(item.portionMultiplier),
+                        csvNumber(item.carbs * item.portionMultiplier),
+                        csvNumber(item.fat * item.portionMultiplier),
+                        csvNumber(item.protein * item.portionMultiplier),
+                        csvNumber(item.fiber * item.portionMultiplier),
+                        csvNumber(item.calories * item.portionMultiplier),
+                        csvEscape(item.barcode ?? ""),
+                        csvEscape(encoded.photoFilename ?? "")
+                    ].joined(separator: ","))
+                }
+            }
+            return Data((lines.joined(separator: "\n") + "\n").utf8)
         }
 
         static func csvEscape(_ value: String) -> String {
@@ -690,7 +750,7 @@ extension AIInsights {
                     )
                     Text(
                         String(
-                            localized: "Creates a ZIP with meals.json, meals.csv and optional photos, as a copy you can keep. Glucose is not included.",
+                            localized: "Creates a ZIP with meals.json, meals.csv, items.csv and optional photos, as a copy you can keep. Glucose is not included.",
                             comment: "FoodFinder meal export explanation"
                         )
                     )

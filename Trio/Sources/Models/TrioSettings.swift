@@ -98,7 +98,7 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var foodFinderDoseGuardSamples: Int = 2
     /// `.cloud` skips the on-device model. `.onDevice` skips Gemini. `.automatic` uses both when each is available.
     var foodFinderPhotoEngine: AIInsights.FoodFinderPhotoEnginePreference = .automatic
-    /// FoodFinder Gemini model. Empty values are treated as `gemini-3.8-flash`.
+    /// FoodFinder Gemini model. Empty values, the flash alias, and the previous default are treated as `gemini-4-neon`.
     var foodFinderGeminiModel: String = AIInsights.AIProvider.geminiFoodFinderModel
     /// Inject reverse-geocoded venue/locality into AI chat prompt. Off by default; first use triggers iOS Location permission prompt.
     var aiLocationContextEnabled: Bool = false
@@ -536,7 +536,7 @@ extension TrioSettings: Decodable {
         if let foodFinderGeminiModel = try? container.decode(String.self, forKey: .foodFinderGeminiModel) {
             let trimmed = foodFinderGeminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                settings.foodFinderGeminiModel = trimmed
+                settings.foodFinderGeminiModel = AIInsights.AIProvider.resolvedFoodFinderGeminiModel(trimmed)
             }
         }
 
