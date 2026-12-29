@@ -134,10 +134,7 @@ extension Home.RootView {
     }
 
     private var insulinOnBoardLabel: some View {
-        let units = (
-            Formatter.decimalFormatterWithTwoFractionDigits
-                .string(from: state.currentIOB as NSNumber) ?? "0"
-        ) + String(localized: " U", comment: "Insulin unit")
+        let units = state.currentIOB.formattedIOB() + String(localized: " U", comment: "Insulin unit")
         return HStack {
             Image(systemName: "syringe.fill")
                 .font(.callout)
@@ -147,7 +144,7 @@ extension Home.RootView {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Insulin on board"))
-        .accessibilityValue(Text(units))
+        .accessibilityValue(Text(state.currentIOB.formattedIOB() + " " + UnitSpelling.spoken("U")))
     }
 
     func refreshAlarmsSnooze() {
@@ -221,8 +218,9 @@ extension Home.RootView {
         // timerDate keeps the countdown ticking
         // measure from now, so calculation is not based off stale tick date
         // cf. https://github.com/nightscout/Trio/issues/1381
-        let isSnoozed = alarmsSnoozeUntil > state.timerDate
-        let remainingMinutes = max(Int(ceil(alarmsSnoozeUntil.timeIntervalSince(max(state.timerDate, Date())) / 60)), 0)
+        let isSnoozed = state.alarmsSnoozeUntil > state.timerDate
+        let remainingMinutes = max(Int(ceil(state.alarmsSnoozeUntil.timeIntervalSince(max(state.timerDate, Date())) / 60)), 0)
+        let remaining = Duration.seconds(remainingMinutes * 60)
 
         Button {
             showSnoozeSheet = true
@@ -232,7 +230,7 @@ extension Home.RootView {
                     HStack(spacing: 5) {
                         Image(systemName: "bell.slash.fill")
                             .font(.callout)
-                        Text("\(remainingMinutes) m")
+                        Text(remaining.formattedTimeSpan(.largestTwoUnits))
                             .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                     }
                     .padding(.vertical, 5)
@@ -260,8 +258,8 @@ extension Home.RootView {
         .accessibilityValue(Text(
             isSnoozed
                 ? String(
-                    format: String(localized: "snoozed, %d minutes remaining", comment: "Accessibility: alarm snooze"),
-                    remainingMinutes
+                    localized: "snoozed, \(remaining.formattedSpokenTimeSpan(.largestTwoUnits)) remaining",
+                    comment: "Accessibility: alarm snooze; %@ is a duration like \"15 minutes\". Word it so %@ stays unchanged."
                 )
                 : String(localized: "active", comment: "Accessibility: alarms active")
         ))

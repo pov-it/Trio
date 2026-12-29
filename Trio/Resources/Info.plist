@@ -53,6 +53,8 @@
 	<array>
 		<string>gcm-ciq</string>
 		<string>dexcomg7</string>
+		<string>dexcomoneplus</string>
+		<string>stelo</string>
 		<string>xdripswift</string>
 		<string>dexcomg6</string>
 		<string>dexcomcgm</string>
@@ -81,12 +83,12 @@
 	<string>To create events with glucose values, so they can be viewed on Apple Watch and CarPlay</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Calendar is used to create new glucose events.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>The camera is used to scan the code on Dexcom sensor packaging and to photograph or film food for FoodFinder meal analysis.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Contact is used to create a Apple Watch complication</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>For authorized access to bolus</string>
-	<key>NSCameraUsageDescription</key>
-	<string>The camera is used to photograph or film food and ingredients for FoodFinder meal analysis.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>The photo library is used to pick existing meal photos and short meal videos for FoodFinder AI analysis.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
