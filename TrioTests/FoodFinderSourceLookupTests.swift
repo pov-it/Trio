@@ -405,6 +405,22 @@ struct FoodFinderBarcodeIngredientTests {
         #expect(alone.portion == "15 ml")
     }
 
+    @Test("A sauce with no serving and a large package asks for the amount instead of 100 g")
+    func missingServingDoesNotAssumeHundredGrams() throws {
+        let json = """
+        {"code":"8001234567891","product_name":"Tomato sauce","quantity":"250 ml","product_quantity":"250",
+         "nutriments":{"carbohydrates_100g":8,"fat_100g":1,"proteins_100g":1,"fiber_100g":1,"energy-kcal_100g":40}}
+        """
+        let product = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let facts = AIInsights.FoodFinderBarcodeProduct.facts(from: product, code: "8001234567891", fallbackName: "sauce")
+        #expect(facts.servingGrams == nil)
+        #expect(facts.packageGrams == 250)
+        let item = AIInsights.FoodFinderBarcodeProduct.assigning(scanned: scannedItem(facts), facts: facts, estimate: nil)
+        #expect(item.portion == AIInsights.FoodFinderBarcodeProduct.amountNeededPortion)
+        #expect(item.portionMultiplier == 0)
+        #expect(item.adjustedCarbs == 0)
+    }
+
     @Test("The prompt treats a scan as an ingredient and keeps the package size out of the amount")
     func promptWording() throws {
         let facts = AIInsights.FoodFinderBarcodeProduct.facts(from: try vinegarProduct(), code: "8001234567890", fallbackName: "x")

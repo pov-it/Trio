@@ -45,6 +45,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         super.init()
         notificationCenter.delegate = self
         injectServices(resolver)
+        broadcaster.register(SettingsObserver.self, observer: self)
 
         coreDataPublisher =
             CoreDataStack.shared.entityChangePublisher
@@ -98,7 +99,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                     guard let error else {
                         return
                     }
-                    print(error)
+                    warning(.alerts, "Setting app badge failed", error: error)
                 }
             }
             return
@@ -116,7 +117,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 guard let error else {
                     return
                 }
-                print(error)
+                warning(.alerts, "Setting app badge failed", error: error)
             }
         }
     }
@@ -173,7 +174,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             }.first?.glucose
             addAppBadge(glucose: latest.map { Int($0) })
         } catch {
-            debug(.service, "Failed to update glucose badge: \(error)")
+            warning(.alerts, "Updating glucose app badge failed", error: error)
         }
     }
 
@@ -194,12 +195,12 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         // enabled on the App ID / provisioning profile.
         notificationCenter.requestAuthorization(options: [.badge, .sound, .alert, .criticalAlert]) { granted, error in
             if granted {
-                debug(.service, "requestNotificationPermissions was granted")
+                info(.alerts, "Notification permission granted")
                 DispatchQueue.main.async {
                     completion(granted)
                 }
             } else {
-                warning(.service, "requestNotificationPermissions failed", error: error)
+                warning(.alerts, "Notification permission not granted", error: error)
             }
         }
     }
@@ -216,11 +217,14 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
 extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
     func userNotificationCenter(
         _: UNUserNotificationCenter,
-        willPresent _: UNNotification,
+        willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        // Pre-merge main always presented banner + sound while Trio was
-        // foregrounded (nightstand). Do not swallow Trio-alert sound here.
+        let userInfo = notification.request.content.userInfo
+        if userInfo[AlertUserInfoKey.managerIdentifier.rawValue] is String {
+            completionHandler([.badge, .sound, .list])
+            return
+        }
         completionHandler([.banner, .badge, .sound, .list])
     }
 
@@ -246,5 +250,11 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
                 await self.applySnooze(for: quickAction.duration)
             }
         }
+    }
+}
+
+extension BaseUserNotificationsManager: SettingsObserver {
+    func settingsDidChange(_: TrioSettings) {
+        Task { await updateGlucoseBadge() }
     }
 }

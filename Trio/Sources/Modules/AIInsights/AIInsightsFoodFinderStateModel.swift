@@ -364,6 +364,11 @@ extension AIInsights {
         /// behavior when the array contains one item but allow multi-photo
         /// composition for richer meal context.
         var capturedImages: [Data] = []
+        /// One short meal video with narration. Sent to Gemini with its audio; the on-device photo model is not used for video.
+        var capturedVideo: Data?
+        var capturedVideoMimeType: String = "video/mp4"
+        /// Ingredient whose barcode amount is still unknown, so the meal screen can ask for grams.
+        var pendingAmountItemID: UUID?
         /// Barcode products waiting to be confirmed as part of the in-progress
         /// meal. Scanning appends here; the meal is only created/updated when
         /// the user confirms (search / plus button).
@@ -412,18 +417,14 @@ extension AIInsights {
         var foodFinderDoseGuardEnabled: Bool = true
         var foodFinderDoseGuardSamples: Int = 2
         var foodFinderPhotoEngine: FoodFinderPhotoEnginePreference = .automatic
-        /// Empty or the old flash alias resolves to `gemini-3.8-flash`.
+        /// Empty, the flash alias, or the previous default resolves to `gemini-4-neon`.
         var foodFinderGeminiModel: String = AIProvider.geminiFoodFinderModel
         var maxFoodFinderImages: Int { max(1, providerType.foodFinderImageLimit) }
 
-        /// FoodFinder pins `gemini-3.8-flash` unless settings name another model.
+        /// FoodFinder uses `gemini-4-neon` unless settings name a different model.
         private var foodFinderModel: String {
             guard providerType == .google else { return model }
-            let configured = foodFinderGeminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            if configured.isEmpty || configured == AIProvider.geminiFlashLatest {
-                return AIProvider.geminiFoodFinderModel
-            }
-            return configured
+            return AIProvider.resolvedFoodFinderGeminiModel(foodFinderGeminiModel)
         }
 
         private var foodFinderBaseURL: String {
@@ -798,13 +799,31 @@ extension AIInsights {
         @MainActor
         func analyzeCurrentInput() async {
             let description = foodDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !capturedImages.isEmpty {
+            if capturedVideo != nil {
+                await analyzeVideo(description: description)
+            } else if !capturedImages.isEmpty {
                 await analyzeImages(capturedImages, description: description)
             } else if !description.isEmpty {
                 await analyzeFood(description: description)
             } else if !capturedBarcodeItems.isEmpty {
                 finalizeMealFromBarcodeAttachments()
             }
+        }
+
+        func attachVideo(_ data: Data, mimeType: String) {
+            guard !data.isEmpty else { return }
+            // Inline Gemini video is capped well below the API limit so a long library clip cannot stall the request.
+            guard data.count <= 20_000_000 else {
+                errorMessage = String(localized: "That video is too large. Record a clip under 20 seconds.", comment: "FoodFinder video size error")
+                return
+            }
+            capturedVideo = data
+            capturedVideoMimeType = mimeType
+        }
+
+        func removeCapturedVideo() {
+            capturedVideo = nil
+            capturedVideoMimeType = "video/mp4"
         }
 
         /// Append a new image to the composer. The cap follows the active
@@ -892,6 +911,10 @@ extension AIInsights {
             }
             foodDescription = ""
             capturedImages.removeAll()
+            capturedVideo = nil
+            pendingAmountItemID = result.items.first {
+                $0.portion == FoodFinderBarcodeProduct.amountNeededPortion
+            }?.id
         }
 
         @MainActor
@@ -1587,8 +1610,50 @@ extension AIInsights {
         }
 
         @MainActor
+        private func addIngredientsFromVideo(description: String) async {
+            guard let video = capturedVideo, var result = currentResult else { return }
+            guard providerType == .google, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                errorMessage = String(localized: "Meal video needs Google Gemini. Choose Gemini in AI Settings.", comment: "FoodFinder video requires Gemini")
+                return
+            }
+            isAnalyzing = true
+            errorMessage = nil
+            defer { isAnalyzing = false }
+            let context = description.trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                let response = try await requestFoodAnalysis(
+                    prompt: "This video shows items to add to an existing meal. Use the picture and any spoken narration.\n\(context)",
+                    imageData: capturedImages.first,
+                    additionalImageData: Array(capturedImages.dropFirst()),
+                    videoData: video,
+                    videoMimeType: capturedVideoMimeType
+                )
+                let parsed = parseFoodAnalysis(from: response)
+                guard !parsed.items.isEmpty else {
+                    errorMessage = String(localized: "The video estimate did not return any foods. Try again or add a photo.", comment: "FoodFinder empty video estimate")
+                    return
+                }
+                result.items.append(contentsOf: parsed.items)
+                lastAddedFoodItemID = result.items.last?.id
+                storeUpdatedResult(result)
+                capturedVideo = nil
+                capturedImages.removeAll()
+                foodDescription = ""
+            } catch {
+                errorMessage = String(
+                    format: String(localized: "Video analysis failed: %@", comment: "FoodFinder video analysis error"),
+                    error.localizedDescription
+                )
+            }
+        }
+
+        @MainActor
         func addIngredientFromCurrentInput() async {
             let description = foodDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if capturedVideo != nil {
+                await addIngredientsFromVideo(description: description)
+                return
+            }
             if !capturedImages.isEmpty {
                 await addIngredientsFromImages(capturedImages, description: description)
                 return
@@ -1826,6 +1891,66 @@ extension AIInsights {
                 if router.mainModalScreen.value != .treatmentView {
                     router.mainModalScreen.send(.treatmentView)
                 }
+            }
+        }
+
+        /// Sends the filmed meal, including narration, to Gemini. Photos can ride along; the on-device model cannot read video.
+        @MainActor
+        func analyzeVideo(description: String = "") async {
+            guard let video = capturedVideo, !video.isEmpty else { return }
+            guard provider != nil else {
+                errorMessage = String(localized: "AI Insights is not ready yet.", comment: "AI error")
+                return
+            }
+            guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                errorMessage = String(localized: "API Key is missing. Configure it in AI Settings.", comment: "AI error")
+                return
+            }
+            guard providerType == .google else {
+                errorMessage = String(localized: "Meal video needs Google Gemini. Choose Gemini in AI Settings.", comment: "FoodFinder video requires Gemini")
+                return
+            }
+
+            isAnalyzing = true
+            errorMessage = nil
+            defer { isAnalyzing = false }
+
+            let context = description.trimmingCharacters(in: .whitespacesAndNewlines)
+            let prompt = """
+            This video shows one meal. Use both the picture and any spoken narration to identify each item and the amount eaten. \
+            Return the same JSON meal schema as a photo analysis.
+            \(context.isEmpty ? "" : "User context: \(context)")
+            """
+            do {
+                let response = try await requestFoodAnalysis(
+                    prompt: prompt + scannedBarcodePromptContext(),
+                    imageData: capturedImages.first,
+                    additionalImageData: Array(capturedImages.dropFirst()),
+                    videoData: video,
+                    videoMimeType: capturedVideoMimeType
+                )
+                let parsed = parseFoodAnalysis(from: response)
+                guard !parsed.items.isEmpty else {
+                    errorMessage = String(localized: "The video estimate did not return any foods. Try again or add a photo.", comment: "FoodFinder empty video estimate")
+                    return
+                }
+                let result = FoodAnalysisResult(
+                    items: parsed.items,
+                    rawResponse: response,
+                    timestamp: Date(),
+                    source: .aiCamera,
+                    imageData: capturedImages.first,
+                    mealDescription: context.isEmpty ? parsed.mealName : context,
+                    mealName: parsed.mealName,
+                    mealPortion: parsed.mealPortion,
+                    confidence: parsed.confidence
+                )
+                commitNewMeal(result)
+            } catch {
+                errorMessage = String(
+                    format: String(localized: "Video analysis failed: %@", comment: "FoodFinder video analysis error"),
+                    error.localizedDescription
+                )
             }
         }
 
@@ -2822,7 +2947,9 @@ extension AIInsights {
         private func requestFoodAnalysis(
             prompt: String,
             imageData: Data?,
-            additionalImageData: [Data] = []
+            additionalImageData: [Data] = [],
+            videoData: Data? = nil,
+            videoMimeType: String = "video/mp4"
         ) async throws -> String {
             let request = AIServiceAdapter.AIRequest(
                 model: foodFinderModel,
@@ -2836,9 +2963,11 @@ extension AIInsights {
                 maxTokens: 2048,
                 imageData: imageData,
                 additionalImageData: additionalImageData,
+                videoData: videoData,
+                videoMimeType: videoMimeType,
                 responseFormat: foodFinderResponseFormat,
                 disableThinking: true,
-                timeout: 20
+                timeout: videoData == nil ? 20 : 60
             )
 
             let response = try await sendFoodFinder(request)

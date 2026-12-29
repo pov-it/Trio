@@ -959,9 +959,13 @@ extension AIInsights {
             """
         }
 
+        /// Portion text used when the amount eaten is unknown. The row keeps per-100 nutrition until grams are entered.
+        static let amountNeededPortion = "Enter amount"
+
         /// Turns a per-100 reference item into a meal item for the amount actually used.
         /// The model's portion wins when it names grams; otherwise the grams are implied by its own calories or carbs,
-        /// then the label serving, then 100 g. The package size is never used.
+        /// then the label serving, then a small single-serve package. A missing amount asks instead of assuming 100 g.
+        /// A large package size is never treated as the amount eaten.
         static func assigning(scanned: FoodItem, facts: Facts?, estimate: FoodItem?) -> FoodItem {
             let reference = scanned.basisAmount > 0 ? scanned.basisAmount : 100
             let unit = facts?.unit ?? "g"
@@ -979,20 +983,35 @@ extension AIInsights {
                 }
             }
             if grams == nil, let serving = facts?.servingGrams, serving > 0 { grams = serving }
-            let resolved = min(2000, max(1, grams ?? 100))
-            let scale = resolved / reference
+            // A bottle or jar is not the amount used. Only a small pack that is normally eaten whole can stand in.
+            if grams == nil, let package = facts?.packageGrams, package > 0, package <= 60 {
+                grams = package
+            }
 
             var item = scanned
             item.id = estimate?.id ?? scanned.id
+            item.basisUnit = unit == "ml" ? .milliliter : .gram
+            item.portionMultiplier = estimate?.portionMultiplier ?? scanned.portionMultiplier
+            guard let grams else {
+                item.portion = amountNeededPortion
+                item.basisAmount = reference
+                item.carbs = scanned.carbs
+                item.fat = scanned.fat
+                item.protein = scanned.protein
+                item.fiber = scanned.fiber
+                item.calories = scanned.calories
+                item.portionMultiplier = 0
+                return item
+            }
+            let resolved = min(2000, max(1, grams))
+            let scale = resolved / reference
             item.portion = portion ?? "\(Int(resolved.rounded())) \(unit)"
             item.carbs = scanned.carbs * scale
             item.fat = scanned.fat * scale
             item.protein = scanned.protein * scale
             item.fiber = scanned.fiber * scale
             item.calories = scanned.calories * scale
-            item.basisUnit = unit == "ml" ? .milliliter : .gram
             item.basisAmount = resolved
-            item.portionMultiplier = estimate?.portionMultiplier ?? scanned.portionMultiplier
             return item
         }
     }

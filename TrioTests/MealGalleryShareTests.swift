@@ -1046,6 +1046,11 @@ struct MealGalleryShareTests {
         #expect(gemini25?["thinkingBudget"] as? Int == 0)
         let gemini38 = AIInsights.AIServiceAdapter.geminiThinkingConfigWhenDisabling(model: "gemini-3.8-flash")
         #expect(gemini38?["thinkingLevel"] as? String == "LOW")
+        let neon = AIInsights.AIServiceAdapter.geminiThinkingConfigWhenDisabling(model: "gemini-4-neon")
+        #expect(neon?["thinkingLevel"] as? String == "LOW")
+        #expect(AIInsights.AIProvider.resolvedFoodFinderGeminiModel("") == "gemini-4-neon")
+        #expect(AIInsights.AIProvider.resolvedFoodFinderGeminiModel("gemini-3.8-flash") == "gemini-4-neon")
+        #expect(AIInsights.AIProvider.resolvedFoodFinderGeminiModel("gemini-2.5-flash") == "gemini-2.5-flash")
     }
 }
 

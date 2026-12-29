@@ -6,5 +6,10 @@ import WidgetKit
         LiveActivity()
         FoodFinderShortcutWidget()
         CaffeineShortcutWidget()
+        #if canImport(AlarmKit)
+            if #available(iOS 26.0, *) {
+                MealTimeReminderWidget()
+            }
+        #endif
     }
 }

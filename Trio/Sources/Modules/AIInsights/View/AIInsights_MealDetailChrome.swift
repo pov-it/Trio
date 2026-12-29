@@ -20,8 +20,13 @@ extension AIInsights {
         var onActiveChange: ((Bool) -> Void)?
         /// Photo controls draw a light track. Rows on a card draw a dark track.
         var trackOnPhoto: Bool = true
+        /// List rows clip overflow, so FoodFinder draws the track in a parent overlay instead.
+        var showsInlineTrack: Bool = true
+        /// Reports the owner, control frame, live multiplier, range, and whether the hold is armed.
+        var onTrackPresentation: ((UUID, CGRect, Double, ClosedRange<Double>, Bool) -> Void)?
         @ViewBuilder var label: () -> Label
 
+        @State private var trackOwner = UUID()
         @State private var armed = false
         @State private var origin: Double?
         @State private var live: Double = 1
@@ -45,11 +50,23 @@ extension AIInsights {
                 .scaleEffect(pressed ? 1.06 : 1)
                 .overlay {
                     // Centered on the control itself, so it unfolds from under the finger.
-                    if armed {
+                    if armed, showsInlineTrack {
                         PortionDragTrack(multiplier: live, range: range, onPhoto: trackOnPhoto)
                             .fixedSize()
                             .allowsHitTesting(false)
                             .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
+                }
+                .background {
+                    GeometryReader { geo in
+                        Color.clear
+                            .onChange(of: armed) { _, _ in
+                                reportTrack(geo.frame(in: .named("foodFinderPortionTrack")))
+                            }
+                            .onChange(of: live) { _, _ in
+                                guard armed else { return }
+                                reportTrack(geo.frame(in: .named("foodFinderPortionTrack")))
+                            }
                     }
                 }
                 .contentShape(Rectangle())
@@ -162,6 +179,11 @@ extension AIInsights {
                     armed = true
                 }
             }
+        }
+
+        private func reportTrack(_ frame: CGRect) {
+            guard !showsInlineTrack else { return }
+            onTrackPresentation?(trackOwner, frame, live, range, armed)
         }
 
         /// Clears every touch flag. Only a real finger-lift may open the editor or the bolus calculator.
@@ -421,6 +443,24 @@ extension AIInsights {
         }
     }
 
+    /// Fills the proposed frame and crops overflow. A wide photo used with `scaledToFill`
+    /// otherwise reports a layout width larger than the screen, which pushes trailing buttons off-screen.
+    struct MealFilledPhoto: View {
+        let image: UIImage
+
+        var body: some View {
+            Color.clear
+                .overlay {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
+                // `clipped()` hides overflow but does not limit hit testing.
+                .contentShape(Rectangle())
+        }
+    }
+
     struct MealPhotoViewer: View {
         let image: UIImage
         let title: String
@@ -468,6 +508,47 @@ extension AIInsights {
                     )
                 }
             }
+        }
+    }
+
+    struct MultiplierAmountEditor: View {
+        let title: String
+        @State var text: String
+        var range: ClosedRange<Double>
+        var onSave: (Double) -> Void
+        @Environment(\.dismiss) private var dismiss
+
+        var body: some View {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("1", text: $text)
+                            .keyboardType(.decimalPad)
+                    } header: {
+                        Text(title)
+                    } footer: {
+                        Text(String(localized: "Type a portion multiplier, or hold and drag the portion control.", comment: "Portion multiplier editor footer"))
+                    }
+                }
+                .navigationTitle(String(localized: "Portion", comment: "Portion multiplier editor title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(String(localized: "Cancel", comment: "Cancel multiplier edit")) { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(String(localized: "Done", comment: "Save multiplier edit")) {
+                            let parsed = Double(text.replacingOccurrences(of: ",", with: ".")) ?? 0
+                            let clamped = min(range.upperBound, max(range.lowerBound, parsed))
+                            if parsed > 0 {
+                                onSave(clamped)
+                            }
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.height(220)])
         }
     }
 

@@ -1,6 +1,10 @@
+import AVFoundation
 import CoreData
+import UIKit
+import PhotosUI
 import SwiftUI
 import Swinject
+import UniformTypeIdentifiers
 
 extension AIInsights {
     struct FoodFinderView: BaseView {
@@ -18,8 +22,20 @@ extension AIInsights {
         @FocusState private var isLibrarySearchFocused: Bool
         @State private var editingFoodItem: FoodItem?
         @State private var editingGramsItem: FoodItem?
+        @State private var editingMultiplierItem: FoodItem?
+        @State private var showMealMultiplierEditor = false
+        /// Track drawn above the list, so a hold-and-drag scale is not clipped by the row.
+        @State private var portionTrackFrame: CGRect?
+        @State private var portionTrackMultiplier: Double = 1
+        @State private var portionTrackRange: ClosedRange<Double> = FoodFinderStateModel.mealPortionRange
+        @State private var portionTrackOwner: UUID?
         @State private var selectedSourceItem: FoodItem?
         @State private var keyboardLift: CGFloat = 0
+        @State private var showVideoChoices = false
+        @State private var showVideoRecorder = false
+        @State private var showVideoPicker = false
+        @State private var pickedVideo: PhotosPickerItem?
+        @State private var amountNeededText = ""
 
         @FetchRequest(
             entity: MealPresetStored.entity(),
@@ -32,7 +48,19 @@ extension AIInsights {
                 contentArea
                     .background(appState.trioBackgroundColor(for: colorScheme))
                 barcodeStatusBanner
+                if let portionTrackFrame {
+                    PortionDragTrack(
+                        multiplier: portionTrackMultiplier,
+                        range: portionTrackRange,
+                        onPhoto: false
+                    )
+                    .fixedSize()
+                    .position(x: portionTrackFrame.midX, y: portionTrackFrame.midY)
+                    // `.position` expands to the whole stack, so hit testing has to be disabled after it.
+                    .allowsHitTesting(false)
+                }
             }
+            .coordinateSpace(name: "foodFinderPortionTrack")
             // One bottom composer. The host's keyboard safe area is stripped
             // and this view ignores it, so the bar is lifted only by
             // `keyboardLift` (keyboard overlap minus the tab bar and home
@@ -169,6 +197,79 @@ extension AIInsights {
             .sheet(item: $editingGramsItem) { item in
                 GramAmountEditor(name: item.name, text: PortionDragTrack.label(item.adjustedCarbs)) { newValue in
                     state.setAdjustedCarbs(for: item.id, carbs: newValue)
+                }
+            }
+            .sheet(item: $editingMultiplierItem) { item in
+                MultiplierAmountEditor(
+                    title: item.name,
+                    text: String(format: "%.2f", item.portionMultiplier),
+                    range: Self.ingredientPortionRange
+                ) { newValue in
+                    state.updatePortion(for: item.id, multiplier: newValue)
+                }
+            }
+            .confirmationDialog(
+                String(localized: "Meal video", comment: "FoodFinder video source chooser"),
+                isPresented: $showVideoChoices,
+                titleVisibility: .visible
+            ) {
+                Button(String(localized: "Record video", comment: "FoodFinder record meal video")) {
+                    showVideoRecorder = true
+                }
+                Button(String(localized: "Choose video", comment: "FoodFinder pick meal video")) {
+                    showVideoPicker = true
+                }
+                Button(String(localized: "Cancel", comment: "Cancel video choice"), role: .cancel) {}
+            }
+            .photosPicker(isPresented: $showVideoPicker, selection: $pickedVideo, matching: .videos)
+            .onChange(of: pickedVideo) { _, item in
+                guard let item else { return }
+                Task { await loadPickedVideo(item) }
+            }
+            .fullScreenCover(isPresented: $showVideoRecorder) {
+                FoodFinderVideoRecorder { data, mime in
+                    state.attachVideo(data, mimeType: mime)
+                    showVideoRecorder = false
+                } onCancel: {
+                    showVideoRecorder = false
+                }
+                .ignoresSafeArea()
+            }
+            .alert(
+                String(localized: "How much was used?", comment: "FoodFinder barcode amount prompt title"),
+                isPresented: Binding(
+                    get: { state.pendingAmountItemID != nil },
+                    set: { if !$0 { state.pendingAmountItemID = nil } }
+                )
+            ) {
+                TextField(String(localized: "Grams", comment: "FoodFinder barcode amount field"), text: $amountNeededText)
+                    .keyboardType(.decimalPad)
+                Button(String(localized: "Save", comment: "Save barcode amount")) {
+                    if let id = state.pendingAmountItemID,
+                       let grams = Double(amountNeededText.replacingOccurrences(of: ",", with: ".")),
+                       grams > 0
+                    {
+                        state.setPortionGrams(for: id, grams: grams)
+                    }
+                    amountNeededText = ""
+                    state.pendingAmountItemID = state.currentResult?.items.first {
+                        $0.portion == AIInsights.FoodFinderBarcodeProduct.amountNeededPortion
+                    }?.id
+                }
+                Button(String(localized: "Later", comment: "Dismiss barcode amount prompt"), role: .cancel) {
+                    amountNeededText = ""
+                    state.pendingAmountItemID = nil
+                }
+            } message: {
+                Text(String(localized: "This product has no serving size. Enter the amount that was eaten or used.", comment: "FoodFinder barcode amount prompt message"))
+            }
+            .sheet(isPresented: $showMealMultiplierEditor) {
+                MultiplierAmountEditor(
+                    title: String(localized: "Whole meal", comment: "Whole-meal portion editor title"),
+                    text: String(format: "%.2f", state.currentResult?.appliedMealPortionMultiplier ?? 1),
+                    range: FoodFinderStateModel.mealPortionRange
+                ) { newValue in
+                    state.updateMealPortion(multiplier: newValue)
                 }
             }
         }
@@ -519,12 +620,9 @@ extension AIInsights {
             Group {
                 if let image = UIImage(data: imageData) {
                     ZStack(alignment: .bottomLeading) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
+                        MealFilledPhoto(image: image)
                             .frame(maxWidth: .infinity)
                             .aspectRatio(1.45, contentMode: .fit)
-                            .clipped()
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text(mealTitle(for: result))
@@ -824,42 +922,41 @@ extension AIInsights {
             )
         }
 
-        /// Scales the whole meal at once, so a bigger or smaller plate of the same dish is one tap.
+        /// Scales the whole meal at once. Hold and drag, matching the meal-detail portion control.
         private func mealPortionControl(_ result: FoodAnalysisResult) -> some View {
-            let multiplier = result.mealPortionMultiplier ?? 1
-            let range = FoodFinderStateModel.mealPortionRange
-            let step = FoodFinderStateModel.mealPortionStep
+            let multiplier = result.appliedMealPortionMultiplier
             return HStack(spacing: 10) {
                 Text(String(localized: "Portion", comment: "FoodFinder whole-meal portion label"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                Button {
-                    state.updateMealPortion(multiplier: multiplier - step)
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.title3)
-                }
-                .buttonStyle(.borderless)
-                .disabled(multiplier <= range.lowerBound)
-                .accessibilityLabel(String(localized: "Smaller portion", comment: "FoodFinder whole-meal portion minus"))
-
-                EditableMultiplierField(
+                PortionDragControl(
                     multiplier: multiplier,
-                    onCommit: { newValue in
+                    range: FoodFinderStateModel.mealPortionRange,
+                    onTap: { showMealMultiplierEditor = true },
+                    onChange: { newValue in
                         state.updateMealPortion(multiplier: newValue)
-                    }
-                )
-
-                Button {
-                    state.updateMealPortion(multiplier: multiplier + step)
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.title3)
+                    },
+                    trackOnPhoto: false,
+                    showsInlineTrack: false,
+                    onTrackPresentation: presentPortionTrack
+                ) {
+                    Text("×" + PortionDragTrack.label(multiplier))
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 }
-                .buttonStyle(.borderless)
-                .disabled(multiplier >= range.upperBound)
-                .accessibilityLabel(String(localized: "Larger portion", comment: "FoodFinder whole-meal portion plus"))
+                .accessibilityLabel(
+                    String(
+                        localized: "Meal portion. Hold and drag up or down to change it. Tap to type a multiplier.",
+                        comment: "FoodFinder whole-meal portion drag control"
+                    )
+                )
             }
         }
 
@@ -1080,13 +1177,15 @@ extension AIInsights {
 
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     PortionDragControl(
-                        multiplier: max(0.1, item.portionMultiplier),
-                        range: 0.1 ... 10,
+                        multiplier: max(0.01, item.portionMultiplier),
+                        range: Self.ingredientPortionRange,
                         onTap: { editingGramsItem = item },
                         onChange: { newValue in
                             state.updatePortion(for: item.id, multiplier: newValue)
                         },
-                        trackOnPhoto: false
+                        trackOnPhoto: false,
+                        showsInlineTrack: false,
+                        onTrackPresentation: presentPortionTrack
                     ) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(PortionDragTrack.label(item.adjustedCarbs))
@@ -1191,43 +1290,42 @@ extension AIInsights {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
 
-        /// Portion editor: minus / "1.00×" multiplier / plus, with an
-        /// optional separate grams field on the right if the original portion
-        /// description contained a gram value. Both controls map to the same
-        /// underlying `portionMultiplier`, so editing grams keeps the
-        /// multiplier in sync and vice versa.
+        /// Ingredient portion: hold-and-drag multiplier, plus an absolute grams field.
+        /// Both map to the same `portionMultiplier`, so editing grams keeps the multiplier in sync.
         @ViewBuilder
         private func portionControl(for item: FoodItem) -> some View {
             let base = portionGramsFromString(item.portion)
             HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Button {
-                        let new = max(0.1, item.portionMultiplier - 0.25)
-                        state.updatePortion(for: item.id, multiplier: new)
-                    } label: {
-                        Image(systemName: "minus.circle")
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .contentShape(Rectangle())
-
-                    // Tap the factor to type any value directly (not just ±0.25 steps).
-                    EditableMultiplierField(
-                        multiplier: item.portionMultiplier,
-                        onCommit: { newValue in
-                            state.updatePortion(for: item.id, multiplier: newValue)
-                        }
-                    )
-
-                    Button {
-                        state.updatePortion(for: item.id, multiplier: item.portionMultiplier + 0.25)
-                    } label: {
-                        Image(systemName: "plus.circle")
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .contentShape(Rectangle())
+                PortionDragControl(
+                    multiplier: max(0.01, item.portionMultiplier),
+                    range: Self.ingredientPortionRange,
+                    onTap: { editingMultiplierItem = item },
+                    onChange: { newValue in
+                        state.updatePortion(for: item.id, multiplier: newValue)
+                    },
+                    trackOnPhoto: false,
+                    showsInlineTrack: false,
+                    onTrackPresentation: presentPortionTrack
+                ) {
+                    Text("×" + PortionDragTrack.label(item.portionMultiplier))
+                        .font(.caption.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 }
+                .accessibilityLabel(
+                    String(
+                        format: String(
+                            localized: "%@ portion. Hold and drag up or down to change it. Tap to type a multiplier.",
+                            comment: "FoodFinder ingredient portion drag control"
+                        ),
+                        item.name
+                    )
+                )
 
                 // Absolute gram entry — always available. When the portion has
                 // a gram anchor the value scales the macros; otherwise the typed
@@ -1238,6 +1336,27 @@ extension AIInsights {
                         state.setPortionGrams(for: item.id, grams: newGrams)
                     }
                 )
+            }
+        }
+
+        /// FoodFinder stores ingredient multipliers from 0.01 upward. The ceiling stays fixed so a drag cannot shrink it.
+        private static let ingredientPortionRange: ClosedRange<Double> = 0.01 ... 1_000_000
+
+        private func presentPortionTrack(
+            owner: UUID,
+            frame: CGRect,
+            multiplier: Double,
+            range: ClosedRange<Double>,
+            visible: Bool
+        ) {
+            if visible {
+                portionTrackOwner = owner
+                portionTrackFrame = frame
+                portionTrackMultiplier = multiplier
+                portionTrackRange = range
+            } else if portionTrackOwner == owner {
+                portionTrackOwner = nil
+                portionTrackFrame = nil
             }
         }
 
@@ -1621,6 +1740,7 @@ extension AIInsights {
         private var compactFoodInputRow: some View {
             HStack(alignment: .bottom, spacing: 8) {
                 cameraButton
+                videoButton
 
                 HStack(alignment: .bottom, spacing: 4) {
                     TextField(
@@ -1701,6 +1821,38 @@ extension AIInsights {
             .accessibilityLabel(String(localized: "Camera, scan barcodes, photo library", comment: "FoodFinder camera button accessibility label"))
         }
 
+        private var videoButton: some View {
+            Button {
+                isTextFieldFocused = false
+                showVideoChoices = true
+            } label: {
+                Image(systemName: state.capturedVideo == nil ? "video.fill" : "video.fill.badge.checkmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 42, height: 42)
+                    .background(
+                        Circle()
+                            .fill(colorScheme == .dark ? Color.bgDarkerDarkBlue : Color(.systemGray5))
+                    )
+                    .overlay(
+                        Circle()
+                            .stroke(Color.accentColor.opacity(0.22), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(colorScheme == .dark ? .white : .primary)
+            .disabled(state.isAnalyzing)
+            .accessibilityLabel(String(localized: "Record or choose a meal video", comment: "FoodFinder video button accessibility label"))
+        }
+
+        private func loadPickedVideo(_ item: PhotosPickerItem) async {
+            defer { pickedVideo = nil }
+            guard let movie = try? await item.loadTransferable(type: FoodFinderPickedMovie.self) else {
+                state.errorMessage = String(localized: "That video could not be opened.", comment: "FoodFinder video load error")
+                return
+            }
+            state.attachVideo(movie.data, mimeType: movie.mimeType)
+        }
+
         private var dictationButton: some View {
             Button {
                 state.toggleDictation()
@@ -1774,6 +1926,7 @@ extension AIInsights {
 
         private var hasFoodFinderInput: Bool {
             !state.capturedImages.isEmpty
+                || state.capturedVideo != nil
                 || !state.capturedBarcodeItems.isEmpty
                 || !state.foodDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
@@ -1786,6 +1939,27 @@ extension AIInsights {
         private var attachedDraftStrip: some View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    if state.capturedVideo != nil {
+                        ZStack(alignment: .topTrailing) {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Color.accentColor.opacity(0.18))
+                                .frame(width: 56, height: 56)
+                                .overlay {
+                                    Image(systemName: "video.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            Button {
+                                state.removeCapturedVideo()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(.white, Color.black.opacity(0.7))
+                            }
+                            .offset(x: 4, y: -4)
+                            .accessibilityLabel(String(localized: "Remove video", comment: "FoodFinder remove attached video"))
+                        }
+                        .accessibilityLabel(String(localized: "Meal video attached", comment: "FoodFinder attached video chip"))
+                    }
                     ForEach(Array(state.capturedImages.enumerated()), id: \.offset) { idx, data in
                         if let img = UIImage(data: data) {
                             ZStack(alignment: .topTrailing) {
@@ -2354,69 +2528,6 @@ private struct EditableDoubleField: View {
     }
 }
 
-/// Editable portion-multiplier field. Shows "X.XX×" and, when tapped, lets the
-/// user type any factor directly instead of being limited to ±0.25 steps.
-/// Shared by FoodFinder and the saved-meal sheet so both portion rows behave the same.
-struct EditableMultiplierField: View {
-    let multiplier: Double
-    let onCommit: (Double) -> Void
-
-    @State private var text: String = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        HStack(spacing: 1) {
-            TextField("", text: $text)
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.center)
-                .font(.caption.monospacedDigit())
-                .focused($focused)
-                .frame(width: 38)
-                .onAppear { syncText() }
-                .onChange(of: multiplier) {
-                    if !focused { syncText() }
-                }
-                .onChange(of: focused) {
-                    if !focused { commit() }
-                }
-                .onSubmit { focused = false }
-            Text("×")
-                .font(.caption.monospacedDigit())
-                .foregroundColor(.secondary)
-        }
-        .padding(.vertical, 2)
-        .padding(.horizontal, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(focused ? Color.accentColor : Color.clear, lineWidth: 1)
-        )
-        .toolbar {
-            if focused {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button(String(localized: "Done", comment: "Dismiss keyboard")) {
-                        focused = false
-                    }
-                    .bold()
-                }
-            }
-        }
-    }
-
-    private func syncText() {
-        text = String(format: "%.2f", multiplier)
-    }
-
-    private func commit() {
-        let normalized = text.replacingOccurrences(of: ",", with: ".")
-        if let value = Double(normalized), value > 0 {
-            onCommit(value)
-        } else {
-            syncText()
-        }
-    }
-}
-
 /// Absolute gram entry for a portion. `grams` is nil when the portion has no
 /// gram anchor yet — the field then shows a placeholder so the user can still
 /// type a weight (the state model records it; see setPortionGrams).
@@ -2528,5 +2639,67 @@ private struct FlowLayout: Layout {
         }
 
         return LayoutResult(size: CGSize(width: maxWidth, height: totalHeight), positions: positions)
+    }
+}
+
+/// Movie picked from the library, kept as bytes so Gemini can receive the audio track with the picture.
+private struct FoodFinderPickedMovie: Transferable {
+    let data: Data
+    let mimeType: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let data = try Data(contentsOf: received.file)
+            let mime = received.file.pathExtension.lowercased() == "mov" ? "video/quicktime" : "video/mp4"
+            return FoodFinderPickedMovie(data: data, mimeType: mime)
+        }
+    }
+}
+
+/// Short camera recording with narration. The clip is capped so the inline Gemini request stays small.
+private struct FoodFinderVideoRecorder: UIViewControllerRepresentable {
+    var onFinish: (Data, String) -> Void
+    var onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onFinish: onFinish, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        picker.mediaTypes = [UTType.movie.identifier]
+        picker.videoMaximumDuration = 20
+        picker.videoQuality = .typeMedium
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onFinish: (Data, String) -> Void
+        let onCancel: () -> Void
+
+        init(onFinish: @escaping (Data, String) -> Void, onCancel: @escaping () -> Void) {
+            self.onFinish = onFinish
+            self.onCancel = onCancel
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            onCancel()
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            guard let url = info[.mediaURL] as? URL, let data = try? Data(contentsOf: url), !data.isEmpty else {
+                onCancel()
+                return
+            }
+            let mime = url.pathExtension.lowercased() == "mov" ? "video/quicktime" : "video/mp4"
+            onFinish(data, mime)
+        }
     }
 }
