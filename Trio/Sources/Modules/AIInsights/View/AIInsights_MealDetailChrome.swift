@@ -22,10 +22,11 @@ extension AIInsights {
         var trackOnPhoto: Bool = true
         /// List rows clip overflow, so FoodFinder draws the track in a parent overlay instead.
         var showsInlineTrack: Bool = true
-        /// Reports the control frame, live multiplier, range, and whether the hold is armed.
-        var onTrackPresentation: ((CGRect, Double, ClosedRange<Double>, Bool) -> Void)?
+        /// Reports the owner, control frame, live multiplier, range, and whether the hold is armed.
+        var onTrackPresentation: ((UUID, CGRect, Double, ClosedRange<Double>, Bool) -> Void)?
         @ViewBuilder var label: () -> Label
 
+        @State private var trackOwner = UUID()
         @State private var armed = false
         @State private var origin: Double?
         @State private var live: Double = 1
@@ -63,6 +64,7 @@ extension AIInsights {
                                 reportTrack(geo.frame(in: .named("foodFinderPortionTrack")))
                             }
                             .onChange(of: live) { _, _ in
+                                guard armed else { return }
                                 reportTrack(geo.frame(in: .named("foodFinderPortionTrack")))
                             }
                     }
@@ -181,7 +183,7 @@ extension AIInsights {
 
         private func reportTrack(_ frame: CGRect) {
             guard !showsInlineTrack else { return }
-            onTrackPresentation?(frame, live, range, armed)
+            onTrackPresentation?(trackOwner, frame, live, range, armed)
         }
 
         /// Clears every touch flag. Only a real finger-lift may open the editor or the bolus calculator.

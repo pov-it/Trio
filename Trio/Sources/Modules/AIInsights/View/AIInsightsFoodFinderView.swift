@@ -24,6 +24,7 @@ extension AIInsights {
         @State private var portionTrackFrame: CGRect?
         @State private var portionTrackMultiplier: Double = 1
         @State private var portionTrackRange: ClosedRange<Double> = FoodFinderStateModel.mealPortionRange
+        @State private var portionTrackOwner: UUID?
         @State private var selectedSourceItem: FoodItem?
         @State private var keyboardLift: CGFloat = 0
 
@@ -45,8 +46,9 @@ extension AIInsights {
                         onPhoto: false
                     )
                     .fixedSize()
-                    .allowsHitTesting(false)
                     .position(x: portionTrackFrame.midX, y: portionTrackFrame.midY)
+                    // `.position` expands to the whole stack, so hit testing has to be disabled after it.
+                    .allowsHitTesting(false)
                 }
             }
             .coordinateSpace(name: "foodFinderPortionTrack")
@@ -1277,16 +1279,19 @@ extension AIInsights {
         private static let ingredientPortionRange: ClosedRange<Double> = 0.01 ... 1_000_000
 
         private func presentPortionTrack(
+            owner: UUID,
             frame: CGRect,
             multiplier: Double,
             range: ClosedRange<Double>,
             visible: Bool
         ) {
             if visible {
+                portionTrackOwner = owner
                 portionTrackFrame = frame
                 portionTrackMultiplier = multiplier
                 portionTrackRange = range
-            } else if portionTrackFrame != nil {
+            } else if portionTrackOwner == owner {
+                portionTrackOwner = nil
                 portionTrackFrame = nil
             }
         }
