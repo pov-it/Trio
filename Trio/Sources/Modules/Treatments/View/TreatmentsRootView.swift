@@ -497,7 +497,7 @@ extension Treatments {
                                     TextFieldWithToolBarString(
                                         text: $state.note,
                                         placeholder: String(localized: "Note..."),
-                                        maxLength: 25
+                                        maxLength: 180
                                     )
                                 }
                             }.listRowBackground(Color.chart)
