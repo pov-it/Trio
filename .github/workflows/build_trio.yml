@@ -10,10 +10,6 @@ on:
         type: boolean
         required: false
         default: false
-  schedule:
-    # Check for updates every Sunday
-    #   Later logic builds if there are updates or if it is the 2nd Sunday of the month
-    - cron: "43 6 * * 0" # Sunday at UTC 06:43
   workflow_call:
     inputs:
       run_type:
@@ -236,10 +232,64 @@ jobs:
           # "cancelled" rather than completing successfully first.
           sleep 300
 
+  # Finds errors that do not need a Mac, so a broken branch fails in minutes instead of after the wait for a Mac.
+  preflight:
+    name: Check before using a Mac
+    needs: [check_status]
+    runs-on: ubuntu-26.04
+    env:
+      TEAMID: ${{ secrets.TEAMID }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+      FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+      FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+      FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+    steps:
+      - name: Checkout Repo with submodules
+        uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.GH_PAT }}
+          submodules: recursive
+          ref: ${{ env.TARGET_BRANCH }}
+
+      - name: Check Swift syntax
+        run: |
+          if ! command -v swiftc >/dev/null; then
+            echo "::notice::No Swift on this machine, syntax check skipped."
+            exit 0
+          fi
+          find Trio TrioTests Model LiveActivity "Trio Watch App" "Trio Watch App Extension" "Trio Watch Complication" -name '*.swift' -print0 \
+            | xargs -0 -P 4 -n 40 swiftc -frontend -parse -swift-version 5
+
+      - name: Install Project Dependencies
+        run: |
+          bundle config set --local path "$RUNNER_TEMP/bundle"
+          bundle install
+          # Do not print the match tables, same as in the build job
+          sed -i '/puts(Terminal::Table.new(params))/d' "$(bundle show fastlane)/match/lib/match/table_printer.rb"
+
+      - name: Check the Xcode project and workspace
+        run: |
+          bundle exec ruby -rxcodeproj -e '
+            project = Xcodeproj::Project.open("Trio.xcodeproj")
+            workspace = Xcodeproj::Workspace.new_from_xcworkspace("Trio.xcworkspace")
+            missing = workspace.file_references.map { |ref| ref.absolute_path(Dir.pwd) }.reject { |path| File.exist?(path) }
+            abort "::error::Missing from the workspace: #{missing.join(", ")}" unless missing.empty?
+            puts "#{project.targets.count} targets, #{workspace.file_references.count} projects"
+          '
+
+      # Only a definite signing problem stops the run. Anything else is left to the build job, which can renew certificates.
+      - name: Check signing
+        run: |
+          set -o pipefail
+          if bundle exec fastlane check_signing 2>&1 | tee "$RUNNER_TEMP/signing.log"; then exit 0; fi
+          if grep -q 'Assign the Trio App Group' "$RUNNER_TEMP/signing.log"; then exit 1; fi
+          echo "::warning::The signing check could not finish on Linux. The build job checks it again."
+
   # Builds Trio on one macOS runner. Certificates are only checked and renewed if the build fails on them.
   build:
     name: Build
-    needs: [check_status]
+    needs: [check_status, preflight]
     # Xcode 27 (Swift 6.4, iOS 27 SDK) is needed to compile the on-device
     # Foundation Models path. The xcode-27 label is a GitHub public preview image.
     runs-on: xcode-27

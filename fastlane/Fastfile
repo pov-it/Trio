@@ -115,6 +115,69 @@ end
 
 # limit lane names to letters and underscores
 platform :ios do
+  # match reuses profiles made before the App Group was assigned, which still lack it
+  private_lane :ensure_app_group do
+    bundle_id = ENV["BUNDLE_ID"]
+    app_group = xcconfig["TRIO_APP_GROUP_ID"]
+    app_group_identifiers = {
+      "#{bundle_id}" => "Trio",
+      "#{bundle_id}.watchkitapp" => "Trio Watch App",
+      "#{bundle_id}.watchkitapp.TrioWatchComplication" => "Trio Watch Complication"
+    }
+    missing_app_group = lambda do
+      app_group_identifiers.keys.reject do |id|
+        profile = FastlaneCore::ProvisioningProfile.parse(ENV["sigh_#{id}_appstore_profile-path"])
+        Array(profile.dig("Entitlements", "com.apple.security.application-groups")).include?(app_group)
+      end
+    end
+
+    stale = missing_app_group.call
+    unless stale.empty?
+      UI.important("Regenerating profiles without #{app_group}: #{stale.join(', ')}")
+      match(
+        type: "appstore",
+        force: true,
+        readonly: false, # setup_ci sets MATCH_READONLY=true, which blocks creating profiles
+        git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
+        app_identifier: stale
+      )
+      still_missing = missing_app_group.call
+      unless still_missing.empty?
+        names = still_missing.map { |id| "#{app_group_identifiers[id]} (#{id})" }.join(", ")
+        guide = "#{ENV['GITHUB_SERVER_URL']}/#{ENV['GITHUB_REPOSITORY']}/blob/#{ENV['GITHUB_REF_NAME']}/fastlane/testflight.md#add-app-group-to-bundle-identifiers"
+        message = "Assign the Trio App Group (#{app_group}) to these identifiers on developer.apple.com: #{names}. You only need to do this once. Then run the build again. Steps: #{guide}"
+        # Put the message on the run summary. fastlane's own puts adds a timestamp, and GitHub only reads lines that start with ::error::
+        $stdout.puts "::error::\u274C #{message}"
+        UI.user_error!(message)
+      end
+    end
+  end
+
+  desc "Check the provisioning profiles without building. Also runs on Linux"
+  lane :check_signing do
+    app_store_connect_api_key(
+      key_id: "#{FASTLANE_KEY_ID}",
+      issuer_id: "#{FASTLANE_ISSUER_ID}",
+      key_content: "#{FASTLANE_KEY}"
+    )
+    match(
+      type: "appstore",
+      readonly: true,
+      git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
+      app_identifier: ["", ".watchkitapp", ".watchkitapp.TrioWatchComplication", ".LiveActivity"].map { |suffix| ENV["BUNDLE_ID"] + suffix }
+    )
+    ensure_app_group
+
+    # Entitlements the profile does not allow fail the export on the Mac
+    profile = FastlaneCore::ProvisioningProfile.parse(ENV["sigh_#{ENV['BUNDLE_ID']}_appstore_profile-path"])
+    wanted = Plist.parse_xml(File.read("#{GITHUB_WORKSPACE}/Trio/Resources/Trio.entitlements")).keys
+    missing = wanted - profile["Entitlements"].keys
+    unless missing.empty?
+      $stdout.puts "::warning::Not found in the Trio provisioning profile: #{missing.join(', ')}"
+    end
+    UI.success("Checked the profiles for this build")
+  end
+
   desc "Build Trio"
   lane :build_trio do
     stage_file = File.expand_path('build_stage.txt')
@@ -160,40 +223,7 @@ platform :ios do
     )
     File.write(stage_file, 'compile')
 
-    # match reuses profiles made before the App Group was assigned, which still lack it
-    app_group = xcconfig["TRIO_APP_GROUP_ID"]
-    app_group_identifiers = {
-      "#{BUNDLE_ID}" => "Trio",
-      "#{BUNDLE_ID}.watchkitapp" => "Trio Watch App",
-      "#{BUNDLE_ID}.watchkitapp.TrioWatchComplication" => "Trio Watch Complication"
-    }
-    missing_app_group = lambda do
-      app_group_identifiers.keys.reject do |id|
-        profile = FastlaneCore::ProvisioningProfile.parse(ENV["sigh_#{id}_appstore_profile-path"])
-        Array(profile.dig("Entitlements", "com.apple.security.application-groups")).include?(app_group)
-      end
-    end
-
-    stale = missing_app_group.call
-    unless stale.empty?
-      UI.important("Regenerating profiles without #{app_group}: #{stale.join(', ')}")
-      match(
-        type: "appstore",
-        force: true,
-        readonly: false, # setup_ci sets MATCH_READONLY=true, which blocks creating profiles
-        git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
-        app_identifier: stale
-      )
-      still_missing = missing_app_group.call
-      unless still_missing.empty?
-        names = still_missing.map { |id| "#{app_group_identifiers[id]} (#{id})" }.join(", ")
-        guide = "#{ENV['GITHUB_SERVER_URL']}/#{ENV['GITHUB_REPOSITORY']}/blob/#{ENV['GITHUB_REF_NAME']}/fastlane/testflight.md#add-app-group-to-bundle-identifiers"
-        message = "Assign the Trio App Group (#{app_group}) to these identifiers on developer.apple.com: #{names}. You only need to do this once. Then run the build again. Steps: #{guide}"
-        # Put the message on the run summary. fastlane's own puts adds a timestamp, and GitHub only reads lines that start with ::error::
-        $stdout.puts "::error::\u274C #{message}"
-        UI.user_error!(message)
-      end
-    end
+    ensure_app_group
 
     mapping = Actions.lane_context[
       SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING
