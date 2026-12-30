@@ -113,6 +113,11 @@ rescue StandardError => e
   nil
 end
 
+# match installs profiles only on a Mac. Elsewhere it copies them to MATCH_OUTPUT_PATH.
+def match_profile_path(id)
+  ENV["sigh_#{id}_appstore_profile-path"] || File.join(ENV["MATCH_OUTPUT_PATH"], "AppStore_#{id}.mobileprovision")
+end
+
 # limit lane names to letters and underscores
 platform :ios do
   # match reuses profiles made before the App Group was assigned, which still lack it
@@ -126,7 +131,7 @@ platform :ios do
     }
     missing_app_group = lambda do
       app_group_identifiers.keys.reject do |id|
-        profile = FastlaneCore::ProvisioningProfile.parse(ENV["sigh_#{id}_appstore_profile-path"])
+        profile = FastlaneCore::ProvisioningProfile.parse(match_profile_path(id))
         Array(profile.dig("Entitlements", "com.apple.security.application-groups")).include?(app_group)
       end
     end
@@ -155,6 +160,12 @@ platform :ios do
 
   desc "Check the provisioning profiles without building. Also runs on Linux"
   lane :check_signing do
+    identifiers = ["", ".watchkitapp", ".watchkitapp.TrioWatchComplication", ".LiveActivity"].map { |suffix| ENV["BUNDLE_ID"] + suffix }
+    unless FastlaneCore::Helper.mac?
+      require 'tmpdir'
+      ENV["MATCH_OUTPUT_PATH"] = Dir.mktmpdir("profiles")
+    end
+
     app_store_connect_api_key(
       key_id: "#{FASTLANE_KEY_ID}",
       issuer_id: "#{FASTLANE_ISSUER_ID}",
@@ -164,12 +175,12 @@ platform :ios do
       type: "appstore",
       readonly: true,
       git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
-      app_identifier: ["", ".watchkitapp", ".watchkitapp.TrioWatchComplication", ".LiveActivity"].map { |suffix| ENV["BUNDLE_ID"] + suffix }
+      app_identifier: identifiers
     )
     ensure_app_group
 
     # Entitlements the profile does not allow fail the export on the Mac
-    profile = FastlaneCore::ProvisioningProfile.parse(ENV["sigh_#{ENV['BUNDLE_ID']}_appstore_profile-path"])
+    profile = FastlaneCore::ProvisioningProfile.parse(match_profile_path(ENV["BUNDLE_ID"]))
     wanted = Plist.parse_xml(File.read("#{GITHUB_WORKSPACE}/Trio/Resources/Trio.entitlements")).keys
     missing = wanted - profile["Entitlements"].keys
     unless missing.empty?

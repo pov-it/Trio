@@ -10,6 +10,11 @@ on:
         type: boolean
         required: false
         default: false
+      check_only:
+        description: "Only run the checks that do not need a Mac"
+        type: boolean
+        required: false
+        default: false
   workflow_call:
     inputs:
       run_type:
@@ -311,9 +316,9 @@ jobs:
       MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
     if:
       | # weekly: only once a month or when new commits are found
-      inputs.run_type != 'weekly' ||
+      !inputs.check_only && (inputs.run_type != 'weekly' ||
         (vars.SCHEDULED_BUILD != 'false' && needs.check_status.outputs.IS_SECOND_IN_MONTH == 'true') ||
-        (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' )
+        (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' ))
     steps:
       - name: Select Xcode version
         run: |
