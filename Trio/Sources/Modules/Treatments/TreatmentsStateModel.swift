@@ -307,7 +307,7 @@ extension Treatments {
             guard hasCleanedUp else { return }
             hasCleanedUp = false
             isActive = true
-            debug(.bolusState, "reactivating after cleanup")
+            debug(.bolus, "reactivating after cleanup")
             subscribe()
         }
 

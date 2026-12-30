@@ -254,7 +254,7 @@ extension AIInsights {
 
             center.add(request) { error in
                 if let error {
-                    debug(.default, "AI BackgroundMonitor: failed to send notification: \(error.localizedDescription)")
+                    debug(.alerts, "AI BackgroundMonitor: failed to send notification: \(error.localizedDescription)")
                 }
             }
         }

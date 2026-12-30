@@ -205,8 +205,10 @@ final class GlucoseAlertCoordinator: Injectable {
              .urgentLow:
             return false
         case .carbsRequired,
+             .fallingFast,
              .forecastedLow,
-             .high:
+             .high,
+             .risingFast:
             return true
         }
     }
@@ -222,10 +224,6 @@ final class GlucoseAlertCoordinator: Injectable {
         // become a second siren on the following readings.
         LibreGlucoseAlarmSuppression.apply()
         guard !isInLaunchQuietWindow else { return }
-        guard effectiveTrioAlertsEnabled else {
-            retractReadingDrivenFiringAlarms()
-            return
-        }
         let readings = await fetchRecentReadings()
         guard let latest = readings.first,
               Date().timeIntervalSince(latest.date) <= Self.readingFreshnessWindow
@@ -468,19 +466,6 @@ final class GlucoseAlertCoordinator: Injectable {
         guard firingAlertIDs.contains(alarm.id) else { return }
         firingAlertIDs.remove(alarm.id)
         trioAlertManager.retractAlert(identifier: alertID(for: alarm))
-    }
-
-    private func retractReadingDrivenFiringAlarms() {
-        evaluationQueue.async { [weak self] in
-            guard let self, !self.firingAlertIDs.isEmpty else { return }
-            let toRetract = Self.alarmsToRetractWhenCGMOwnsAlerts(
-                firing: self.firingAlertIDs,
-                in: self.alertsSnapshot
-            )
-            for alarm in toRetract {
-                self.retractIfFiring(alarm)
-            }
-        }
     }
 
     private func shouldRetract(_ alarm: GlucoseAlert, latestMgDL: Decimal) -> Bool {

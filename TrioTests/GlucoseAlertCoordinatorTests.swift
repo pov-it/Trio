@@ -88,6 +88,8 @@ import Testing
         #expect(GlucoseAlertCoordinator.cgmOwnershipSuppresses(.forecastedLow, trioAlertsEnabled: false))
         #expect(!GlucoseAlertCoordinator.cgmOwnershipSuppresses(.high, trioAlertsEnabled: true))
         #expect(!GlucoseAlertCoordinator.cgmOwnershipSuppresses(.forecastedLow, trioAlertsEnabled: true))
+    }
+
     // MARK: - Falling / Rising Fast rate
 
     private static func readings(_ values: [Decimal], every minutes: Double) -> [(date: Date, glucose: Decimal)] {

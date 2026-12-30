@@ -226,12 +226,12 @@ final class BaseTrioAlertManager: TrioAlertManager, Injectable {
             Task { @MainActor in
                 guard let self else { return }
                 guard self.fallbackAudio.isCurrent(generation: generation, identifier: alert.identifier) else { return }
-                self.playAudioFallback(soundNamed: soundName)
+                self.playAudioFallback(soundNamed: soundName, for: alert.identifier)
             }
         } ?? false
         guard !scheduled else { return }
         guard fallbackAudio.isCurrent(generation: generation, identifier: alert.identifier) else { return }
-        playAudioFallback(soundNamed: soundName)
+        playAudioFallback(soundNamed: soundName, for: alert.identifier)
     }
 
     /// Confirms Critical Alerts authorization, then either leaves the critical

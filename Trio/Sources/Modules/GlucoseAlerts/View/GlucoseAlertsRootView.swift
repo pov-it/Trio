@@ -173,7 +173,7 @@ extension GlucoseAlerts {
         /// Mirror of `GlucoseAlertCoordinator`'s CGM-ownership branch: when
         /// "Use CGM App Alerts" is ON, Trio still fires hypo alarms (low /
         /// urgent-low) so overnight wakes are not left to the companion app
-        /// alone. High and forecasted-low are the types actually deferred
+        /// alone. High, forecasted-low and the rate alarms are actually deferred
         /// (the CGM app can cover those readings; carbs-required stays Trio).
         private var isCGMSuppressionActive: Bool {
             !store.configuration.forceTrioAlertsWhenCGMProvidesOwn && state.cgmProvidesOwnAlerts
@@ -182,7 +182,7 @@ extension GlucoseAlerts {
         private var cgmHandledAlerts: [GlucoseAlert] {
             guard isCGMSuppressionActive else { return [] }
             return store.alerts
-                .filter { $0.isEnabled && ($0.type == .high || $0.type == .forecastedLow) }
+                .filter { $0.isEnabled && ($0.type == .high || $0.type == .forecastedLow || $0.type.isRateDriven) }
                 .sorted { lhs, rhs in
                     lhs.type.priority < rhs.type.priority
                 }

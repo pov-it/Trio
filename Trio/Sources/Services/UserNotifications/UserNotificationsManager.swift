@@ -187,7 +187,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     }
 
     func requestNotificationPermissions(completion: @escaping (Bool) -> Void) {
-        debug(.service, "requestNotificationPermissions")
+        debug(.alerts, "requestNotificationPermissions")
         // `.criticalAlert` matches pre-merge main. The entitlements file
         // includes `com.apple.developer.usernotifications.critical-alerts`
         // (restored from main; dropped by the upstream/dev merge). iOS only

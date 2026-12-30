@@ -86,7 +86,7 @@ struct CoreDataMealOutcomeDataSource {
                 return result
             }
         } catch {
-            debug(.coreData, "FoodFinder meal outcomes: reading inputs failed: \(error)")
+            debug(.storage, "FoodFinder meal outcomes: reading inputs failed: \(error)")
             return [:]
         }
     }

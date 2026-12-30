@@ -2124,7 +2124,7 @@ extension AIInsights {
                 beginSourceEnrichment(resultID: resultID, images: images)
             }
             debug(
-                .service,
+                .treatments,
                 """
                 FoodFinder photo comparison: adopted \(comparison.adoptedEngine.rawValue), \
                 agreement \(comparison.agreementPercent.map(String.init) ?? "n/a")
@@ -2157,7 +2157,7 @@ extension AIInsights {
                 saveRecentResults()
             }
             debug(
-                .service,
+                .treatments,
                 "FoodFinder photo comparison: on-device finished \(side.outcome.rawValue) after Gemini was shown"
             )
         }

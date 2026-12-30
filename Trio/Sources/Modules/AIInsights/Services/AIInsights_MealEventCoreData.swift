@@ -87,7 +87,7 @@ struct CoreDataMealEventDataSource: MealEventDataSource {
         do {
             return try await context.perform { try body(context) }
         } catch {
-            debug(.coreData, "FoodFinder meal events: \(name) failed: \(error)")
+            debug(.storage, "FoodFinder meal events: \(name) failed: \(error)")
             return nil
         }
     }

@@ -258,7 +258,7 @@ extension AIInsights {
             }
             deviceManager.pumpManager?.syncBasalRateSchedule(items: syncValues) { result in
                 if case let .failure(error) = result {
-                    debug(.default, "AI Insights: basal profile saved locally, pump sync failed: \(error)")
+                    debug(.settings, "AI Insights: basal profile saved locally, pump sync failed: \(error)")
                 }
             }
 
@@ -508,7 +508,7 @@ extension AIInsights {
                     }
                 }
             } catch {
-                debug(.default, "AI Provider: failed to fetch glucose from CoreData: \(error)")
+                debug(.storage, "AI Provider: failed to fetch glucose from CoreData: \(error)")
                 return []
             }
         }
@@ -538,7 +538,7 @@ extension AIInsights {
                     }
                 }
             } catch {
-                debug(.default, "AI Provider: failed to fetch FPU carb entries: \(error)")
+                debug(.storage, "AI Provider: failed to fetch FPU carb entries: \(error)")
                 return []
             }
         }
@@ -571,7 +571,7 @@ extension AIInsights {
                     return readings
                 }
             } catch {
-                debug(.default, "AI Provider: failed to fetch post-meal glucose: \(error)")
+                debug(.storage, "AI Provider: failed to fetch post-meal glucose: \(error)")
             }
 
             let since = max(earliest, now.addingTimeInterval(-24 * 60 * 60))
@@ -632,7 +632,7 @@ extension AIInsights {
                     }
                 }
             } catch {
-                debug(.default, "AI Provider: failed to fetch carbs from CoreData: \(error)")
+                debug(.storage, "AI Provider: failed to fetch carbs from CoreData: \(error)")
                 return []
             }
         }
