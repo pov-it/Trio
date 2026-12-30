@@ -34,7 +34,6 @@ import Testing
             ("Medtrum", "com.nightscout.medtrumkit.patch-occlusion"), // single-s (future MedtrumKit)
             ("Medtrum", "com.nightscout.medtrumkit.patch-fault"),
             ("Medtrum", "com.nightscout.medtrumkit.patch-empty"),
-            // Critical escalation of the not-looping ladder.
             ("trio.aps", "loop.notActive")
         ]
     ) func criticalEntries(manager: String, alertID: String) {
@@ -59,10 +58,6 @@ import Testing
             ("LibreLoopCGMManager", "sensorExpiry.warning2h"),
             ("LibreLoopCGMManager", "sensorExpiry.sessionEnded"),
             ("LibreLoopCGMManager", "sensorAttention"),
-            // Not-looping reminders are Time-Sensitive so they respect Silent
-            // mode / Focus; only the escalation (`loop.notActive`) is Critical.
-            ("trio.aps", "loop.notActive.w1"),
-            ("trio.aps", "loop.notActive.w5"),
             // G7 matches LibreLoop row for row: every CGM lifecycle alert is
             // .timeSensitive. Not .critical — once readings stop,
             // loop.notActive escalates on its own; and not .active, the same

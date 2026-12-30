@@ -112,33 +112,25 @@ enum GlucoseAlertType: String, Codable, CaseIterable, Identifiable {
         isRateDriven && units == .mmolL ? 144 : defaultGlucoseLimitMgDL
     }
 
-    /// Default tone. Low, urgent-low and high use the iOS notification sound;
-    /// the rest use the themed bundled tone for that alarm.
+    /// Default bundled sound filename. See `Trio/Resources/Sounds/`.
+    /// Acoustic, Medium — the set the sound designer recommends as default
+    /// after hallway testing. Falls back to the old generic tone only if the
+    /// themed set is ever missing.
     var defaultSoundFilename: String {
-        switch self {
-        case .high,
-             .low,
-             .urgentLow: return AlarmSoundCatalog.systemDefault
-        case .fallingFast,
-             .risingFast,
-             .forecastedLow,
-             .carbsRequired:
-            return AlarmSoundCatalog.defaultFilename(for: .glucose(self)) ?? "alarm.caf"
-        }
+        AlarmSoundCatalog.defaultFilename(for: .glucose(self)) ?? "alarm.caf"
     }
 
     /// Default for `GlucoseAlert.overridesSilenceAndDND` when adding a new
-    /// alarm. Both Low and Urgent-low default to override-on so a real low
-    /// blood sugar breaks through Silent Mode / DND / Focus (matches Loop's
-    /// stance). The rest default off (time-sensitive, doesn't pierce DND).
+    /// alarm. Urgent-low defaults to override-on to match Loop's stance;
+    /// others default off (time-sensitive, doesn't pierce DND / Focus).
     var defaultOverridesSilenceAndDND: Bool {
         switch self {
-        case .low,
-             .urgentLow: return true
+        case .urgentLow: return true
         case .carbsRequired,
              .fallingFast,
              .forecastedLow,
              .high,
+             .low,
              .risingFast: return false
         }
     }

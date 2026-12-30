@@ -49,7 +49,7 @@ enum DeviceAlertSeverity: String, Codable, CaseIterable, Identifiable {
             )
         case .timeSensitive:
             return String(
-                localized: "For things you should know about soon, but not 'act right now'. These can break through banner suppression on the lock screen, but they still obey Silent Mode and Focus by default. Examples: reservoir running low, glucose data going stale, or Trio not looping."
+                localized: "For things you should know about soon, but not 'act right now'. These can break through banner suppression on the lock screen, but they still obey Silent Mode and Focus by default. Examples: reservoir running low, pod or patch expiring soon, or glucose data going stale."
             )
         case .normal:
             return String(

@@ -4,10 +4,7 @@ import Testing
 @testable import Trio
 
 @Suite("Trio Alerts: GlucoseAlertsStore seed + backfill", .serialized) struct GlucoseAlertsStoreTests {
-    private static func makeStore(
-        seed: [GlucoseAlert]? = nil,
-        config: GlucoseAlertConfiguration? = nil
-    ) -> GlucoseAlertsStore {
+    private static func makeStore(seed: [GlucoseAlert]? = nil) -> GlucoseAlertsStore {
         let suiteName = "GlucoseAlertsStoreTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
@@ -16,10 +13,6 @@ import Testing
         if let seed {
             let data = try? JSONEncoder().encode(seed)
             defaults.set(data, forKey: alertsKey)
-        }
-        if let config {
-            let data = try? JSONEncoder().encode(config)
-            defaults.set(data, forKey: configKey)
         }
         return GlucoseAlertsStore(defaults: defaults, alertsKey: alertsKey, configKey: configKey)
     }
@@ -190,80 +183,5 @@ import Testing
                 "Expected \(type) to be fully covered by the default .always seed"
             )
         }
-    }
-
-    @Test("One-time migration turns persisted low/urgentLow Silence override back on")
-    func migratesPersistedLowFamilyOverrideOn() {
-        var low = GlucoseAlert(type: .low)
-        low.overridesSilenceAndDND = false
-        var urgent = GlucoseAlert(type: .urgentLow)
-        urgent.overridesSilenceAndDND = false
-        var high = GlucoseAlert(type: .high)
-        high.overridesSilenceAndDND = false
-        let store = Self.makeStore(seed: [low, urgent, high])
-        #expect(store.alerts.first { $0.type == .low }?.overridesSilenceAndDND == true)
-        #expect(store.alerts.first { $0.type == .urgentLow }?.overridesSilenceAndDND == true)
-        #expect(store.alerts.first { $0.type == .high }?.overridesSilenceAndDND == false)
-    }
-
-    @Test("One-time migration turns Trio-owned glucose alerts back on")
-    func migratesTrioOwnsGlucoseAlertsOn() {
-        var config = GlucoseAlertConfiguration()
-        config.forceTrioAlertsWhenCGMProvidesOwn = false
-        let store = Self.makeStore(config: config)
-        #expect(store.configuration.forceTrioAlertsWhenCGMProvidesOwn == true)
-    }
-
-    @Test("One-time migration moves bundled low/urgentLow/high tones to system default")
-    func migratesBundledTonesToSystemDefault() {
-        var low = GlucoseAlert(type: .low)
-        low.soundFilename = "trill.caf"
-        var urgent = GlucoseAlert(type: .urgentLow)
-        urgent.soundFilename = "urgent_low.caf"
-        var high = GlucoseAlert(type: .high)
-        high.soundFilename = "chime.caf"
-        high.playsSound = false
-        var forecast = GlucoseAlert(type: .forecastedLow)
-        forecast.soundFilename = "bloom.caf"
-        var carbs = GlucoseAlert(type: .carbsRequired)
-        carbs.soundFilename = "bloop.caf"
-        let store = Self.makeStore(seed: [low, urgent, high, forecast, carbs])
-
-        #expect(store.alerts.first { $0.type == .low }?.soundFilename == AlarmSoundCatalog.systemDefault)
-        #expect(store.alerts.first { $0.type == .urgentLow }?.soundFilename == AlarmSoundCatalog.systemDefault)
-        #expect(store.alerts.first { $0.type == .high }?.soundFilename == AlarmSoundCatalog.systemDefault)
-        #expect(store.alerts.first { $0.type == .high }?.playsSound == false)
-        #expect(store.alerts.first { $0.type == .forecastedLow }?.soundFilename == "bloom.caf")
-        #expect(store.alerts.first { $0.type == .carbsRequired }?.soundFilename == "bloop.caf")
-        #expect(store.alerts.first { $0.type == .low }?.overridesSilenceAndDND == true)
-        #expect(store.alerts.first { $0.type == .urgentLow }?.overridesSilenceAndDND == true)
-    }
-
-    @Test("System default tone migration runs once, so a later bundled pick sticks")
-    func systemDefaultToneMigrationRunsOnce() {
-        let suiteName = "GlucoseAlertsStoreTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        var low = GlucoseAlert(type: .low)
-        low.soundFilename = "trill.caf"
-        defaults.set(try? JSONEncoder().encode([low]), forKey: "alerts")
-
-        let first = GlucoseAlertsStore(defaults: defaults, alertsKey: "alerts", configKey: "config")
-        #expect(first.alerts.first { $0.type == .low }?.soundFilename == AlarmSoundCatalog.systemDefault)
-        #expect(defaults.bool(forKey: GlucoseAlertsStore.systemDefaultToneMigrationKey))
-
-        var picked = first.alerts
-        let index = picked.firstIndex { $0.type == .low }!
-        picked[index].soundFilename = "trill.caf"
-        defaults.set(try? JSONEncoder().encode(picked), forKey: "alerts")
-
-        let second = GlucoseAlertsStore(defaults: defaults, alertsKey: "alerts", configKey: "config")
-        #expect(second.alerts.first { $0.type == .low }?.soundFilename == "trill.caf")
-    }
-
-    @Test("Fresh configuration defaults to Trio-owned glucose alerts")
-    func freshConfigTrioOwnsAlerts() {
-        let store = Self.makeStore()
-        #expect(store.configuration.forceTrioAlertsWhenCGMProvidesOwn == true)
     }
 }

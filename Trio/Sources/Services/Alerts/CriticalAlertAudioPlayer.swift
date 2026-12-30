@@ -124,8 +124,7 @@ final class CriticalAlertAudioPlayer {
     /// `handleAcknowledgement` in `BaseTrioAlertManager` can end it sooner.
     /// `.playback` audio session gives the app a privileged background state
     /// so the alarm plays even if the user has the screen locked.
-    func play(soundNamed requestedSoundName: String = "critical.caf") {
-        let soundName = AlarmSoundCatalog.bundledFilename(for: requestedSoundName)
+    func play(soundNamed soundName: String = "critical.caf") {
         stop()
         generation &+= 1
         let playGeneration = generation

@@ -1,4 +1,3 @@
-import AudioToolbox
 import AVFoundation
 import SwiftUI
 
@@ -62,17 +61,6 @@ private struct TonePickerSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Button {
-                        selected = AlarmSoundCatalog.systemDefault
-                    } label: {
-                        HStack {
-                            Image(systemName: selected == AlarmSoundCatalog.systemDefault ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(Color.tabBar)
-                            Text(String(localized: "System default", comment: "Alarm tone option that uses the standard iOS notification sound"))
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.plain)
                     ForEach(AlarmSoundCatalog.themedEntries(for: scope)) { entry in
                         TonePickerRow(entry: entry, selected: $selected, previewer: previewer)
                     }
@@ -86,10 +74,6 @@ private struct TonePickerSheet: View {
                     } label: {
                         Text("Other Sounds")
                     }
-                } footer: {
-                    Text(
-                        "System default plays the standard iOS notification sound, or the iOS critical alert sound for alarms that override Silence & Focus. Without Critical Alerts permission the alarm rings with Bloom instead."
-                    )
                 }.listRowBackground(Color.chart)
             }
             .scrollContentBackground(.hidden).background(appState.trioBackgroundColor(for: colorScheme))
@@ -267,10 +251,6 @@ private struct TonePickerRow: View {
 
     func play(filename: String) {
         stop()
-        if AlarmSoundCatalog.isSystemDefault(filename) {
-            playSystemDefault()
-            return
-        }
         let resource = (filename as NSString).deletingPathExtension
         let ext = (filename as NSString).pathExtension.isEmpty ? "caf" : (filename as NSString).pathExtension
         guard let url = Bundle.main.url(forResource: resource, withExtension: ext) else {
@@ -287,22 +267,6 @@ private struct TonePickerRow: View {
             playing = filename
         } catch {
             warning(.alerts, "Alarm sound preview failed for \(filename)", error: error)
-        }
-    }
-
-    /// iOS has no public API to play the user's current default notification
-    /// sound, so the preview uses the classic iOS tri-tone. It follows the
-    /// silent switch like the bundled previews and cannot be stopped early.
-    private static let systemDefaultPreviewSoundID: SystemSoundID = 1007
-
-    private func playSystemDefault() {
-        let filename = AlarmSoundCatalog.systemDefault
-        playing = filename
-        AudioServicesPlaySystemSoundWithCompletion(Self.systemDefaultPreviewSoundID) { [weak self] in
-            Task { @MainActor in
-                guard let self, self.playing == filename else { return }
-                self.playing = nil
-            }
         }
     }
 

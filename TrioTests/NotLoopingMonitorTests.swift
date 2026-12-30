@@ -68,57 +68,17 @@ final class SpyAlertManager: TrioAlertManager {
         #expect(abs(interval - TimeInterval(minutes * 60)) < 5, sourceLocation: sourceLocation)
     }
 
-    /// A store on its own `UserDefaults` suite so tests never read or write
-    /// the app's real Device Alarms settings.
-    private func makeStore(criticalMinutes: Int? = nil) -> DeviceAlertsStore {
-        let suite = "NotLoopingMonitorTests.\(UUID().uuidString)"
-        let store = DeviceAlertsStore(defaults: UserDefaults(suiteName: suite)!)
-        if let criticalMinutes { store.notLoopingCriticalMinutes = criticalMinutes }
-        return store
-    }
-
-    private func armLadder(criticalMinutes: Int? = nil) -> SpyAlertManager {
+    private func armLadder() -> SpyAlertManager {
         let subject = PassthroughSubject<Date, Never>()
         let spy = SpyAlertManager()
-        let monitor = NotLoopingMonitor(
-            loopDates: subject.eraseToAnyPublisher(),
-            trioAlertManager: spy,
-            alarmSettings: makeStore(criticalMinutes: criticalMinutes)
-        )
+        let monitor = NotLoopingMonitor(loopDates: subject.eraseToAnyPublisher(), trioAlertManager: spy)
         subject.send(Date())
         _ = monitor // retain through the synchronous send
         return spy
     }
 
-    @Test("Default Critical delay is 60 minutes") func defaultCriticalDelay() {
-        #expect(makeStore().notLoopingCriticalMinutes == 60)
-        #expect(DeviceAlertsStore.notLoopingCriticalMinuteOptions.first == 0)
-        #expect(DeviceAlertsStore.notLoopingCriticalMinuteOptions.contains(60))
-    }
-
-    @Test("By default two reminders come before a critical at 60 minutes") func armsDefaultLadder() {
+    @Test("A loop success arms five warnings and one critical") func armsFullLadder() {
         let spy = armLadder()
-        #expect(spy.issuedAlerts.count == 3)
-
-        let warnings = spy.issuedAlerts.filter { $0.identifier != criticalID }
-        #expect(warnings.count == 2)
-        for (index, minutes) in [20, 40].enumerated() {
-            let alert = warnings[index]
-            #expect(alert.identifier == warningID(index + 1))
-            expectDelay(alert.trigger, minutes)
-            #expect(alert.interruptionLevel == .timeSensitive)
-            #expect(alert.sound?.filename == DeviceAlertSeverity.timeSensitive.defaultSoundFilename)
-        }
-        guard let critical = spy.issuedAlerts.first(where: { $0.identifier == criticalID }) else {
-            Issue.record("expected a critical escalation alert")
-            return
-        }
-        expectDelay(critical.trigger, 60)
-        #expect(critical.interruptionLevel == .critical)
-    }
-
-    @Test("A 120 minute delay arms five reminders and one critical") func armsFullLadder() {
-        let spy = armLadder(criticalMinutes: 120)
         #expect(spy.issuedAlerts.count == 6)
 
         let warnings = spy.issuedAlerts.filter { $0.identifier != criticalID }
@@ -129,45 +89,16 @@ final class SpyAlertManager: TrioAlertManager {
             expectDelay(alert.trigger, minutes)
             #expect(alert.interruptionLevel == .timeSensitive)
         }
+    }
+
+    @Test("The sixth step is critical at 120 minutes") func criticalStepAtTwoHours() {
+        let spy = armLadder()
         guard let critical = spy.issuedAlerts.first(where: { $0.identifier == criticalID }) else {
             Issue.record("expected a critical escalation alert")
             return
         }
         expectDelay(critical.trigger, 120)
-    }
-
-    @Test("Turning the critical step off keeps only the reminders") func criticalOff() {
-        let spy = armLadder(criticalMinutes: 0)
-        #expect(spy.issuedAlerts.count == 5)
-        #expect(!spy.issuedAlerts.contains { $0.identifier == criticalID })
-        #expect(spy.issuedAlerts.allSatisfy { $0.interruptionLevel == .timeSensitive })
-    }
-
-    @Test("A 30 minute delay keeps one reminder before the critical") func shortCriticalDelay() {
-        let spy = armLadder(criticalMinutes: 30)
-        #expect(spy.issuedAlerts.map(\.identifier) == [warningID(1), criticalID])
-        if let critical = spy.issuedAlerts.last { expectDelay(critical.trigger, 30) }
-    }
-
-    @Test("Changing the delay re-arms the ladder from the same anchor") func changingDelayReArms() async {
-        let subject = PassthroughSubject<Date, Never>()
-        let spy = SpyAlertManager()
-        let store = makeStore()
-        let monitor = NotLoopingMonitor(
-            loopDates: subject.eraseToAnyPublisher(),
-            trioAlertManager: spy,
-            alarmSettings: store
-        )
-        subject.send(Date())
-        #expect(spy.issuedAlerts.count == 3)
-
-        store.notLoopingCriticalMinutes = 120
-        // The change is delivered on the main queue.
-        for _ in 0 ..< 50 where spy.issuedAlerts.count < 9 {
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        #expect(spy.issuedAlerts.count == 9)
-        _ = monitor
+        #expect(critical.interruptionLevel == .critical)
     }
 
     @Test("Every step is retracted before anything is re-armed") func retractsWholeLadderFirst() {
@@ -188,11 +119,7 @@ final class SpyAlertManager: TrioAlertManager {
     @Test("A recovered loop re-arms the whole ladder again") func reArmsOnEachSuccess() {
         let subject = PassthroughSubject<Date, Never>()
         let spy = SpyAlertManager()
-        let monitor = NotLoopingMonitor(
-            loopDates: subject.eraseToAnyPublisher(),
-            trioAlertManager: spy,
-            alarmSettings: makeStore(criticalMinutes: 120)
-        )
+        let monitor = NotLoopingMonitor(loopDates: subject.eraseToAnyPublisher(), trioAlertManager: spy)
 
         subject.send(Date())
         subject.send(Date())
@@ -202,7 +129,7 @@ final class SpyAlertManager: TrioAlertManager {
         _ = monitor
     }
 
-    @Test("Reminder identifiers resolve to the Time-Sensitive tier") func warningsAreCatalogedTimeSensitive() {
+    @Test("Warning identifiers resolve to the Time-Sensitive tier") func warningsAreCatalogedTimeSensitive() {
         for step in 1 ... 5 {
             guard let entry = AlertCatalogRegistry.lookup(warningID(step)) else {
                 Issue.record("warning step \(step) has no catalog entry")
@@ -215,7 +142,7 @@ final class SpyAlertManager: TrioAlertManager {
     }
 
     @Test("Every step is delayed, never immediate") func allStepsDelayed() {
-        for alert in armLadder(criticalMinutes: 120).issuedAlerts {
+        for alert in armLadder().issuedAlerts {
             #expect(alert.trigger != .immediate)
         }
     }

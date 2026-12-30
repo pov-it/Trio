@@ -9,6 +9,7 @@ import UserNotifications
 protocol UserNotificationsManager {
     func getNotificationSettings(completionHandler: @escaping (UNNotificationSettings) -> Void)
     func requestNotificationPermissions(completion: @escaping (Bool) -> Void)
+    func requestCriticalAlertPermissionIfNeeded() async
     @MainActor func applySnooze(for duration: TimeInterval) async
 }
 
@@ -187,12 +188,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     }
 
     func requestNotificationPermissions(completion: @escaping (Bool) -> Void) {
-        debug(.alerts, "requestNotificationPermissions")
-        // `.criticalAlert` matches pre-merge main. The entitlements file
-        // includes `com.apple.developer.usernotifications.critical-alerts`
-        // (restored from main; dropped by the upstream/dev merge). iOS only
-        // honors true critical interruption if that capability is also
-        // enabled on the App ID / provisioning profile.
+        debug(.alerts, "Requesting notification permission")
         notificationCenter.requestAuthorization(options: [.badge, .sound, .alert, .criticalAlert]) { granted, error in
             if granted {
                 info(.alerts, "Notification permission granted")
@@ -202,6 +198,18 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             } else {
                 warning(.alerts, "Notification permission not granted", error: error)
             }
+        }
+    }
+
+    /// Asks for Critical Alerts when notifications were allowed before Trio requested them.
+    /// iOS shows the prompt once and ignores later requests.
+    func requestCriticalAlertPermissionIfNeeded() async {
+        let settings = await notificationCenter.notificationSettings()
+        guard settings.authorizationStatus == .authorized, settings.criticalAlertSetting != .enabled else { return }
+        do {
+            _ = try await notificationCenter.requestAuthorization(options: [.badge, .sound, .alert, .criticalAlert])
+        } catch let authorizationError {
+            warning(.alerts, "Critical Alerts authorization request failed", error: authorizationError)
         }
     }
 

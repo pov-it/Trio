@@ -5,10 +5,7 @@ import Swinject
 
 /// Escalating watchdog for a stalled loop. On every successful loop the
 /// pending alarms are retracted and a fresh ladder is armed: a Time-Sensitive
-/// reminder at 20, 40, 60, 80 and 100 minutes, then a Critical alarm after
-/// the delay picked in Device Alarms (60 minutes by default, or off).
-/// Reminders at or after the Critical step are left out, so the ladder ends
-/// with the Critical alarm.
+/// warning at 20, 40, 60, 80 and 100 minutes, then a Critical alarm at 120.
 ///
 /// The whole ladder is armed up front rather than re-armed as each one fires.
 /// `Alert.Trigger.delayed(interval:)` becomes a `UNTimeIntervalNotification-
@@ -20,9 +17,10 @@ import Swinject
 /// A loop that recovers at any point retracts the remaining steps, so a brief
 /// connectivity drop never reaches Critical.
 ///
-/// The reminders are Time-Sensitive (obey Silent mode and Focus, softer
-/// tone); only the escalation is Critical. The alerts flow through
-/// `TrioAlertManager` and inherit tier config from Device Alarms.
+/// Replaces the legacy `scheduleMissingLoopNotifiactions` direct-UN path
+/// in `BaseUserNotificationsManager`. The alert now flows through
+/// `TrioAlertManager` and inherits tier config from Device Alarms
+/// (Critical tier by default).
 final class NotLoopingMonitor: Injectable {
     @Injected() private var apsManager: APSManager!
     @Injected() private var trioAlertManager: TrioAlertManager!
@@ -31,18 +29,13 @@ final class NotLoopingMonitor: Injectable {
 
     private var lastLoopDate = Date()
 
-    /// Minutes of staleness for each Time-Sensitive reminder step.
+    /// Minutes of staleness for each Time-Sensitive warning step.
     private static let warningMinutes: [Int] = [20, 40, 60, 80, 100]
 
-    /// Where the user's Critical delay lives. `0` means no Critical step.
-    private let alarmSettings: DeviceAlertsStore
-
-    /// Minutes of staleness before the alarm escalates to Critical, or nil
-    /// when the Critical step is turned off.
-    private var criticalMinutes: Int? {
-        let minutes = alarmSettings.notLoopingCriticalMinutes
-        return minutes > 0 ? minutes : nil
-    }
+    /// Minutes of staleness before the alarm escalates to Critical. Two hours
+    /// of no automated dosing, which is the window discussed for onset of harm
+    /// from undelivered insulin.
+    private static let criticalMinutes: Int = 120
 
     /// Critical escalation. Keeps the bare identifier so existing Critical
     /// tier configuration carries over.
@@ -51,7 +44,7 @@ final class NotLoopingMonitor: Injectable {
         alertIdentifier: "loop.notActive"
     )
 
-    /// One identifier per reminder step — a single identifier cannot hold more
+    /// One identifier per warning step — a single identifier cannot hold more
     /// than one pending notification, the later `add` would replace the earlier.
     private static func warningID(_ step: Int) -> Alert.Identifier {
         Alert.Identifier(managerIdentifier: "trio.aps", alertIdentifier: "loop.notActive.w\(step)")
@@ -64,25 +57,17 @@ final class NotLoopingMonitor: Injectable {
     private var subscriptions = Set<AnyCancellable>()
 
     init(resolver: Resolver) {
-        alarmSettings = DeviceAlertsStore.shared
         injectServices(resolver)
         subscribe(to: apsManager.lastLoopDateSubject.eraseToAnyPublisher())
-        observeCriticalDelay()
         broadcaster.register(SnoozeObserver.self, observer: self)
     }
 
     /// Publisher-only seam for tests: assigns the alert manager directly and
     /// subscribes to a supplied loop-date publisher, avoiding the need to stub
     /// the full `APSManager` protocol.
-    init(
-        loopDates: AnyPublisher<Date, Never>,
-        trioAlertManager: TrioAlertManager,
-        alarmSettings: DeviceAlertsStore = DeviceAlertsStore.shared
-    ) {
-        self.alarmSettings = alarmSettings
+    init(loopDates: AnyPublisher<Date, Never>, trioAlertManager: TrioAlertManager) {
         self.trioAlertManager = trioAlertManager
         subscribe(to: loopDates)
-        observeCriticalDelay()
     }
 
     private func subscribe(to loopDates: AnyPublisher<Date, Never>) {
@@ -91,17 +76,6 @@ final class NotLoopingMonitor: Injectable {
                 self?.lastLoopDate = date
                 self?.rescheduleAlarm()
             }
-            .store(in: &subscriptions)
-    }
-
-    /// A changed Critical delay re-arms from the same last-loop anchor, so it
-    /// applies to the current window without waiting for the next loop.
-    private func observeCriticalDelay() {
-        alarmSettings.$notLoopingCriticalMinutes
-            .dropFirst()
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.rescheduleAlarm() }
             .store(in: &subscriptions)
     }
 
@@ -124,20 +98,10 @@ final class NotLoopingMonitor: Injectable {
         else { return }
 
         let now = Date()
-        let critical = criticalMinutes
         for (index, minutes) in Self.warningMinutes.enumerated() {
-            if let critical, minutes >= critical { continue }
-            issue(
-                identifier: Self.warningID(index + 1),
-                after: minutes,
-                level: .timeSensitive,
-                sound: DeviceAlertSeverity.timeSensitive.defaultSoundFilename,
-                now: now
-            )
+            issue(identifier: Self.warningID(index + 1), after: minutes, level: .timeSensitive, now: now)
         }
-        if let critical {
-            issue(identifier: Self.alertID, after: critical, level: .critical, sound: "honk.caf", now: now)
-        }
+        issue(identifier: Self.alertID, after: Self.criticalMinutes, level: .critical, now: now)
     }
 
     /// The catalog decides the interruption level for `trio.aps` alerts, so the
@@ -146,13 +110,7 @@ final class NotLoopingMonitor: Injectable {
     /// Steps are measured from the last successful loop, not from `now`, so a
     /// mid-window re-arm keeps the original schedule. A step whose moment has
     /// already passed is skipped rather than fired late.
-    private func issue(
-        identifier: Alert.Identifier,
-        after minutes: Int,
-        level: Alert.InterruptionLevel,
-        sound: String,
-        now: Date
-    ) {
+    private func issue(identifier: Alert.Identifier, after minutes: Int, level: Alert.InterruptionLevel, now: Date) {
         let fireDate = lastLoopDate.addingTimeInterval(TimeInterval(minutes * 60))
         let remaining = fireDate.timeIntervalSince(now)
         guard remaining > 0 else { return }
@@ -170,7 +128,7 @@ final class NotLoopingMonitor: Injectable {
             backgroundContent: content,
             trigger: .delayed(interval: remaining),
             interruptionLevel: level,
-            sound: .sound(name: sound)
+            sound: .sound(name: "honk.caf")
         )
         trioAlertManager.issueAlert(alert)
     }

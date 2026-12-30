@@ -497,12 +497,8 @@ private extension AlertCatalogRegistry {
     /// match what `APSManager.issueAlertFor…` / `NotLoopingMonitor` set at
     /// construction; the catalog presence is what lets these surface in the
     /// Device Alarms screen alongside pump and CGM entries.
-    /// `loop.notActive` is the Critical escalation of the not-looping ladder
-    /// and matches `NotLoopingMonitor.alertID`; its delay is set in Device
-    /// Alarms. The earlier reminders (`loop.notActive.w1` … `w5`) resolve to
-    /// Time-Sensitive via `notLoopingWarningEntry(for:)`, so they respect
-    /// Silent mode and Focus. Other slugs come from
-    /// `TrioAlertCategory.alertIdentifier`.
+    /// `loop.notActive` matches `NotLoopingMonitor.alertID`; other slugs
+    /// come from `TrioAlertCategory.alertIdentifier`.
     static let trioAlgorithmEntries: [Alert.CatalogEntry] = [
         addEntry("trio.aps", "loop.notActive", .critical, "Trio Not Looping", "Algorithm", .notLooping),
         addEntry("trio.aps", "algorithmError", .active, "Algorithm Error", "Algorithm", .algorithmError),

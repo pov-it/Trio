@@ -45,28 +45,6 @@ enum AlarmVoice: String, CaseIterable, Identifiable {
 /// The stored value stays a plain filename, so the selected variant is
 /// recovered by looking the filename back up and nothing needs migrating.
 enum AlarmSoundCatalog {
-    /// Stored in `soundFilename` to mean "the iOS notification sound": non-critical
-    /// notifications use `UNNotificationSound.default`, critical ones
-    /// `UNNotificationSound.defaultCritical`. No file extension, so builds that
-    /// predate this option resolve it as a missing file and still fall back to
-    /// the iOS default sound.
-    static let systemDefault = "system_default"
-
-    /// Bundled tone used where iOS offers no system notification sound: the
-    /// AlarmKit alarm and the in-process `CriticalAlertAudioPlayer`, which only
-    /// run when Critical Alerts are not authorized.
-    static let systemDefaultBundledFallback = "bloom.caf"
-
-    static func isSystemDefault(_ filename: String) -> Bool {
-        filename == systemDefault
-    }
-
-    /// The bundled file to play for `filename` on channels that can only play
-    /// a file from the app bundle.
-    static func bundledFilename(for filename: String) -> String {
-        isSystemDefault(filename) ? systemDefaultBundledFallback : filename
-    }
-
     /// Which alarm a sound is offered on.
     enum Scope: Equatable {
         case glucose(GlucoseAlertType)
@@ -221,9 +199,6 @@ enum AlarmSoundCatalog {
     }
 
     static func displayName(for filename: String) -> String {
-        if isSystemDefault(filename) {
-            return String(localized: "System default", comment: "Alarm tone option that uses the standard iOS notification sound")
-        }
         guard let entry = entry(forFilename: filename) else { return filename }
         guard entry.selector != .none, let option = entry.option(forFilename: filename) else {
             return entry.displayName

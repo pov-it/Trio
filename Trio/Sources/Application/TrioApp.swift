@@ -84,8 +84,6 @@ extension Notification.Name {
         _ = resolver.resolve(IOBService.self)!
         _ = resolver.resolve(MealTimeReminderService.self)!
         _ = resolver.resolve(GlucoseAlertCoordinator.self)!
-        // Libre glucose notifications default to "always" and ignore the home bell.
-        LibreGlucoseAlarmSuppression.apply()
         _ = resolver.resolve(NotLoopingMonitor.self)!
         _ = DeviceAlertsStore.shared
         // Last: needs the pump manager's AlertResponder registration and the
@@ -412,7 +410,6 @@ extension Notification.Name {
             }
 
             if newScenePhase == .active {
-                LibreGlucoseAlarmSuppression.apply()
                 if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
                    let rootVC = windowScene.windows.first(where: { $0.isKeyWindow })?.rootViewController
                 {
@@ -451,14 +448,17 @@ extension Notification.Name {
         developmentBranchAlerter.alertIfNeeded()
     }
 
-    /// Onboarding asks for AlarmKit, but users who onboarded before it existed were never asked,
-    /// leaving critical alarms on the in-app audio fallback. No-op once decided or below iOS 26.
+    /// Onboarding asks for AlarmKit and Critical Alerts, but users who onboarded before those existed
+    /// were never asked, leaving critical alarms on the in-app audio fallback. No-op once decided.
     @MainActor private func requestAlarmAuthorizationIfNeeded() {
         guard initState.complete, !onboardingManager.shouldShowOnboarding else {
             return
         }
 
-        Task { await CriticalAlertAlarmScheduler.requestAuthorization() }
+        Task {
+            await CriticalAlertAlarmScheduler.requestAuthorization()
+            await resolver.resolve(UserNotificationsManager.self)!.requestCriticalAlertPermissionIfNeeded()
+        }
     }
 
     func configureTabBarAppearance() {

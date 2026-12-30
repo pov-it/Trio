@@ -189,41 +189,18 @@ final class GlucoseAlertCoordinator: Injectable {
                 Task { [weak self] in await self?.evaluateGlucoseAlarms() }
             }
             .store(in: &subscriptions)
-        // Libre's glucose notifications default on and are not wired to the home bell.
-        LibreGlucoseAlarmSuppression.apply()
     }
 
     // MARK: - Reading-based evaluation
 
-    /// Hypo alarms must still fire when the user has "Use CGM App Alerts"
-    /// on. That toggle is meant to drop duplicate highs / CGM-app-owned
-    /// banners, not to leave the phone silent for a real low at night.
-    static func cgmOwnershipSuppresses(_ type: GlucoseAlertType, trioAlertsEnabled: Bool) -> Bool {
-        guard !trioAlertsEnabled else { return false }
-        switch type {
-        case .low,
-             .urgentLow:
-            return false
-        case .carbsRequired,
-             .fallingFast,
-             .forecastedLow,
-             .high,
-             .risingFast:
-            return true
-        }
-    }
-
-    private func cgmOwnershipSuppresses(_ type: GlucoseAlertType) -> Bool {
-        Self.cgmOwnershipSuppresses(type, trioAlertsEnabled: effectiveTrioAlertsEnabled)
-    }
-
     /// Two-stage: async-fetch the latest value (Core Data perform), then hop
     /// onto `evaluationQueue` to mutate `firingAlertIDs` safely.
     private func evaluateGlucoseAlarms() async {
-        // Re-assert before Trio issues its own alarm so a CGM-menu toggle cannot
-        // become a second siren on the following readings.
-        LibreGlucoseAlarmSuppression.apply()
         guard !isInLaunchQuietWindow else { return }
+        guard effectiveTrioAlertsEnabled else {
+            retractReadingDrivenFiringAlarms()
+            return
+        }
         let readings = await fetchRecentReadings()
         guard let latest = readings.first,
               Date().timeIntervalSince(latest.date) <= Self.readingFreshnessWindow
@@ -264,10 +241,6 @@ final class GlucoseAlertCoordinator: Injectable {
         var lowFiring = false
         var highFiring = false
         for alarm in sorted where alarm.type.isReadingDriven {
-            if cgmOwnershipSuppresses(alarm.type) {
-                retractIfFiring(alarm)
-                continue
-            }
             if alarm.type == .low, urgentLowFiring {
                 retractIfFiring(alarm)
                 continue
@@ -353,16 +326,13 @@ final class GlucoseAlertCoordinator: Injectable {
 
     private func evaluateForecast(_ determination: Determination) {
         guard !isInLaunchQuietWindow else { return }
+        // No CGM-ownership guard here, unlike the reading path: a CGM app can
+        // alarm on the current reading, but it cannot compute Trio's oref
+        // forecast, so it can never cover this alarm. Same reasoning as
+        // `evaluateCarbsRequired`, and it matches what the settings screen
+        // shows the user — only reading-driven types move into the
+        // "Handled by CGM App" section.
         let snapshot = alertsSnapshot
-        // Forecasted-low is deferred to the CGM companion when that toggle
-        // is on. Do not retract in-flight hypo alarms here — a determination
-        // arriving overnight used to wipe urgent-low / low after the merge.
-        if cgmOwnershipSuppresses(.forecastedLow) {
-            for alarm in snapshot where alarm.type == .forecastedLow {
-                retractIfFiring(alarm)
-            }
-            return
-        }
         let configuration = configurationSnapshot
         let now = Date()
 
@@ -466,6 +436,19 @@ final class GlucoseAlertCoordinator: Injectable {
         guard firingAlertIDs.contains(alarm.id) else { return }
         firingAlertIDs.remove(alarm.id)
         trioAlertManager.retractAlert(identifier: alertID(for: alarm))
+    }
+
+    private func retractReadingDrivenFiringAlarms() {
+        evaluationQueue.async { [weak self] in
+            guard let self, !self.firingAlertIDs.isEmpty else { return }
+            let toRetract = Self.alarmsToRetractWhenCGMOwnsAlerts(
+                firing: self.firingAlertIDs,
+                in: self.alertsSnapshot
+            )
+            for alarm in toRetract {
+                self.retractIfFiring(alarm)
+            }
+        }
     }
 
     private func shouldRetract(_ alarm: GlucoseAlert, latestMgDL: Decimal) -> Bool {
