@@ -38,16 +38,22 @@ extension AIInsights {
             }
 
             if !missing.isEmpty {
-                let inputs = await CoreDataMealOutcomeDataSource().inputs(for: missing)
-                let computed = missing.compactMap { event -> MealEventAnalysis? in
-                    guard let eventInputs = inputs[event.id] else { return nil }
-                    return MealOutcomeEngine.analyze(event, inputs: eventInputs, now: now)
-                }
-                // A curve without any glucose is not kept, so it is tried again once glucose is there.
-                recorder.storeAnalyses(computed.filter { analysis in analysis.curve.values.contains { $0 != nil } })
-                analyses += computed
+                analyses += await computeAndStore(missing, now: now)
             }
             return analyses.sorted { $0.event.mealTime < $1.event.mealTime }
+        }
+
+        /// Analyses from Trio's Core Data; the finished ones are stored with their meal.
+        static func computeAndStore(_ events: [MealEvent], now: Date) async -> [MealEventAnalysis] {
+            let inputs = await CoreDataMealOutcomeDataSource().inputs(for: events)
+            let computed = events.compactMap { event -> MealEventAnalysis? in
+                guard let eventInputs = inputs[event.id] else { return nil }
+                return MealOutcomeEngine.analyze(event, inputs: eventInputs, now: now)
+            }
+            // A curve without any glucose is not kept, so it is tried again once glucose is there.
+            MealEventRecorder.shared
+                .storeAnalyses(computed.filter { analysis in analysis.curve.values.contains { $0 != nil } })
+            return computed
         }
     }
 }

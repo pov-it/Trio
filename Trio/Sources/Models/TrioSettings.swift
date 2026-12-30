@@ -36,6 +36,7 @@ struct TrioSettings: JSON, Equatable, Encodable {
     var cgmPluginIdentifier: String = ""
     var uploadGlucose: Bool = true
     var uploadCGMSensorStates: Bool = false
+    var uploadMealResearch: Bool = false
     var useCalendar: Bool = false
     var displayCalendarIOBandCOB: Bool = false
     var displayCalendarEmojis: Bool = false
@@ -233,6 +234,10 @@ extension TrioSettings: Decodable {
 
         if let uploadCGMSensorStates = try? container.decode(Bool.self, forKey: .uploadCGMSensorStates) {
             settings.uploadCGMSensorStates = uploadCGMSensorStates
+        }
+
+        if let uploadMealResearch = try? container.decode(Bool.self, forKey: .uploadMealResearch) {
+            settings.uploadMealResearch = uploadMealResearch
         }
 
         if let useCalendar = try? container.decode(Bool.self, forKey: .useCalendar) {

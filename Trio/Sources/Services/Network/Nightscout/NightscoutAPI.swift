@@ -326,7 +326,7 @@ extension NightscoutAPI {
     }
 
     /// - Returns: the response body, the stored treatments as Nightscout echoes them.
-    @discardableResult func uploadTreatments(_ treatments: [NightscoutTreatment]) async throws -> Data {
+    @discardableResult func uploadTreatments<Treatment: Encodable>(_ treatments: [Treatment]) async throws -> Data {
         var components = URLComponents()
         components.scheme = url.scheme
         components.host = url.host

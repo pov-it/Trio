@@ -53,6 +53,8 @@ extension AIInsights {
         private let followUpDelays: [TimeInterval]
         private let clock: @Sendable () -> Date
         private let log: @Sendable (String) -> Void
+        /// Called after changed meals have been written.
+        private let onSave: @Sendable () -> Void
         private let commands: AsyncStream<Command>
         private let continuation: AsyncStream<Command>.Continuation
         private var worker: Task<Void, Never>?
@@ -67,13 +69,15 @@ extension AIInsights {
             dataSource: MealEventDataSource,
             followUpDelays: [TimeInterval] = MealEventRecorder.defaultFollowUpDelays,
             clock: @escaping @Sendable () -> Date = { Date() },
-            log: @escaping @Sendable (String) -> Void = { _ in }
+            log: @escaping @Sendable (String) -> Void = { _ in },
+            onSave: @escaping @Sendable () -> Void = {}
         ) {
             self.store = store
             self.dataSource = dataSource
             self.followUpDelays = followUpDelays
             self.clock = clock
             self.log = log
+            self.onSave = onSave
             let stream = AsyncStream.makeStream(of: Command.self)
             commands = stream.stream
             continuation = stream.continuation
@@ -367,6 +371,7 @@ extension AIInsights {
             do {
                 try store.save(events)
                 hasUnsavedChanges = false
+                onSave()
             } catch {
                 log("FoodFinder meal events: save failed: \(error)")
             }

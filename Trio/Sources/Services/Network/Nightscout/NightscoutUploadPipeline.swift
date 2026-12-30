@@ -11,6 +11,7 @@ public enum NightscoutUploadPipeline: String, CaseIterable {
     case glucose
     case deviceStatus
     case profiles
+    case mealResearch
 }
 
 /// Keys used in Nightscout upload notifications.

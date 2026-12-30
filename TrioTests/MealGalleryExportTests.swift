@@ -140,7 +140,7 @@ final class MealGalleryExportTests: XCTestCase {
         XCTAssertEqual(file.photoCount, 0)
         let data = try Data(contentsOf: file.url)
         let names = zipStoredNames(in: data)
-        XCTAssertEqual(Set(names), ["meals.json", "meals.csv"])
+        XCTAssertEqual(Set(names), ["meals.json", "meals.csv", "items.csv"])
     }
 
     func testOldSnapshotWithoutCitationsStillDecodes() throws {

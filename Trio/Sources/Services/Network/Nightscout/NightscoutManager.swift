@@ -76,7 +76,9 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         case .deviceStatus:
             do { try await performUploadDeviceStatus() }
             catch { warning(.nightscout, "Device status upload failed", error: error) }
+            requestMealResearchUploadIfDue()
         case .profiles: await performUploadTherapyProfiles()
+        case .mealResearch: await performUploadMealResearch()
         }
     }
 
@@ -110,6 +112,9 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
         }
         return (NightscoutAPI(url: url, secret: secret), urlString)
     }
+
+    private static let mealResearchCheckInterval: TimeInterval = 30 * 60
+    private var lastMealResearchCheck = Date.distantPast
 
     private var lastEnactedDetermination: Determination?
     private var lastSuggestedDetermination: Determination?
@@ -924,6 +929,39 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
             try await uploadCarbs(carbsStorage.getFPUsNotYetUploadedToNightscout())
         } catch {
             warning(.nightscout, "Failed to load pending carbs for upload", error: error)
+        }
+    }
+
+    /// A meal's glucose curve completes hours after the last change to the meal, so loop runs trigger a check as well.
+    /// Only called from the device status pipeline, whose runs never overlap.
+    private func requestMealResearchUploadIfDue(now: Date = Date()) {
+        guard settingsManager.settings.uploadMealResearch,
+              now.timeIntervalSince(lastMealResearchCheck) >= Self.mealResearchCheckInterval
+        else { return }
+        lastMealResearchCheck = now
+        requestUpload(.mealResearch)
+    }
+
+    /// Uploads FoodFinder meals that are new or changed since they were last uploaded to this site.
+    private func performUploadMealResearch() async {
+        guard let site = nightscoutSite, isUploadEnabled, settingsManager.settings.uploadMealResearch else { return }
+
+        let directory = AIInsights.MealEventStore.applicationSupport().fileURL.deletingLastPathComponent()
+        var log = AIInsights.MealResearchUploadLog.load(siteURL: site.url, directory: directory)
+        let pending = log.pending(in: await AIInsights.MealResearchSource.events())
+        guard !pending.isEmpty else { return }
+
+        let gallery = AIInsights.MealGalleryStore.shared.loadIndex()
+        do {
+            for chunk in pending.chunks(ofCount: 20) {
+                let records = AIInsights.MealResearchRecord.make(events: chunk, gallery: gallery)
+                try await site.api.uploadTreatments(records.map(AIInsights.MealResearchTreatment.init(record:)))
+                log.markUploaded(chunk)
+                try log.save(directory: directory)
+            }
+            info(.nightscout, "Uploaded \(pending.count) FoodFinder meal records")
+        } catch {
+            warning(.nightscout, "Upload of FoodFinder meal records failed", error: error)
         }
     }
 

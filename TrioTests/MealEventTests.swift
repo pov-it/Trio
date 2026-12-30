@@ -847,3 +847,63 @@ extension AIInsights.MealEventDetermination {
         #expect(try Data(contentsOf: store.fileURL) == newer)
     }
 }
+
+@Suite("FoodFinder meal research upload") struct MealResearchTests {
+    private func json(_ event: MealEvent) throws -> [String: Any] {
+        let records = AIInsights.MealResearchRecord.make(events: [event], gallery: [])
+        let treatment = AIInsights.MealResearchTreatment(record: try #require(records.first))
+        let object = try JSONSerialization.jsonObject(with: JSONCoding.encoder.encode(treatment))
+        return try #require(object as? [String: Any])
+    }
+
+    @Test("The note names the meal and has no carbs or insulin of its own") func treatmentShape() throws {
+        let event = makeEvent()
+        let object = try json(event)
+        #expect(object["eventType"] as? String == "Note")
+        #expect(object["enteredBy"] as? String == NightscoutTreatment.local)
+        #expect(object["notes"] as? String == "FoodFinder: Pasta pesto")
+        #expect(object["identifier"] as? String == event.id.uuidString)
+        #expect(object["syncIdentifier"] as? String == event.id.uuidString)
+        #expect(object["created_at"] is String)
+        for key in ["carbs", "insulin", "glucose", "duration", "id"] {
+            #expect(object[key] == nil)
+        }
+        let record = try #require(object["foodFinder"] as? [String: Any])
+        #expect(record["isComplete"] as? Bool == false)
+        let nutrition = try #require((record["event"] as? [String: Any])?["nutrition"] as? [String: Any])
+        #expect(nutrition["foodFinderCarbs"] as? Double == 60)
+    }
+
+    @Test("A meal is pending until uploaded, and again after it changes") func pendingAfterChange() {
+        var event = makeEvent()
+        var log = AIInsights.MealResearchUploadLog(siteURL: "https://example.org")
+        #expect(log.pending(in: [event]) == [event])
+        log.markUploaded([event])
+        #expect(log.pending(in: [event]).isEmpty)
+        event.nutrition.carbs = 45
+        #expect(log.pending(in: [event]) == [event])
+    }
+
+    @Test("A deletion is uploaded only for a meal the site already has") func deletedMeals() {
+        var event = makeEvent()
+        var log = AIInsights.MealResearchUploadLog(siteURL: "https://example.org")
+        let uploaded = event
+        event.carbLink.status = .deleted
+        #expect(log.pending(in: [event]).isEmpty)
+        log.markUploaded([uploaded])
+        #expect(log.pending(in: [event]) == [event])
+    }
+
+    @Test("The log survives a restart and starts over for another site") func logPerSite() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let event = makeEvent()
+        var log = AIInsights.MealResearchUploadLog(siteURL: "https://a.example")
+        log.markUploaded([event])
+        try log.save(directory: directory)
+        let same = AIInsights.MealResearchUploadLog.load(siteURL: "https://a.example", directory: directory)
+        let other = AIInsights.MealResearchUploadLog.load(siteURL: "https://b.example", directory: directory)
+        #expect(same.pending(in: [event]).isEmpty)
+        #expect(other.pending(in: [event]) == [event])
+    }
+}

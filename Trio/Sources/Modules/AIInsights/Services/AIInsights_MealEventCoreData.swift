@@ -6,7 +6,8 @@ extension AIInsights.MealEventRecorder {
         let recorder = AIInsights.MealEventRecorder(
             store: .applicationSupport(),
             dataSource: CoreDataMealEventDataSource(),
-            log: { message in debug(.storage, message) }
+            log: { message in debug(.storage, message) },
+            onSave: { requestNightscoutUpload([.mealResearch], source: "FoodFinder") }
         )
         Task { await recorder.start() }
         return recorder

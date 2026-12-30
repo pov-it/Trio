@@ -1028,6 +1028,12 @@ extension SettingsExport {
                 addSetting(
                     category: servicesCategory,
                     subcategory: nightscoutSubcategory,
+                    name: String(localized: "Upload FoodFinder Meals"),
+                    value: trioSettings.uploadMealResearch ? String(localized: "Enabled") : String(localized: "Disabled")
+                )
+                addSetting(
+                    category: servicesCategory,
+                    subcategory: nightscoutSubcategory,
                     name: String(localized: "Allow Fetching From Nightscout"),
                     value: trioSettings.isDownloadEnabled ? String(localized: "Enabled") : String(localized: "Disabled")
                 )

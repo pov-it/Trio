@@ -490,7 +490,8 @@ enum SettingItems {
             searchContents: [
                 "Allow Uploading to Nightscout",
                 "Upload Glucose",
-                "Upload CGM Sensor States"
+                "Upload CGM Sensor States",
+                "Upload FoodFinder Meals"
             ],
             path: ["Services", "Nightscout", "Upload"]
         ),

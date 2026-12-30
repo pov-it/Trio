@@ -5,7 +5,8 @@
 //  Builds a thesis-friendly ZIP of the local FoodFinder meal gallery and
 //  related saved/recent meals, then hands it to the system share sheet.
 //  Only fields that already exist in the on-device store are exported.
-//  Glucose, insulin, tokens and personal display names are never included.
+//  Glucose and insulin are only included when asked for, in `research.json`;
+//  tokens and personal display names never are.
 //
 
 import Foundation
@@ -44,11 +45,12 @@ extension AIInsights {
         /// `photos/` into a ZIP in the temporary directory.
         static func makeZip(
             options: Options,
+            research: [MealResearchRecord]? = nil,
             store: MealGalleryStore = .shared,
             defaults: UserDefaults = .standard
         ) throws -> File {
             let meals = collectMeals(store: store, defaults: defaults)
-            return try writeZip(meals: meals, store: store, options: options)
+            return try writeZip(meals: meals, research: research, store: store, options: options)
         }
 
         // MARK: - Collect
@@ -198,6 +200,7 @@ extension AIInsights {
 
         static func writeZip(
             meals: [ExportMeal],
+            research: [MealResearchRecord]? = nil,
             store: MealGalleryStore,
             options: Options
         ) throws -> File {
@@ -239,6 +242,9 @@ extension AIInsights {
                 ("meals.csv", csv),
                 ("items.csv", itemsCSVData(rows: rows, timeZone: options.timeZone))
             ]
+            if let research {
+                try entries.append(("research.json", JSONCoding.encoder.encode(research)))
+            }
             entries.append(contentsOf: photoFiles)
             try ZipStore.write(entries: entries, to: zipURL)
             return File(url: zipURL, mealCount: rows.count, photoCount: photoFiles.count)
@@ -737,6 +743,7 @@ extension AIInsights {
     struct MealGalleryExportSheet: View {
         @Environment(\.dismiss) private var dismiss
         @State private var includePhotos = true
+        @State private var includeTherapyData = false
         @State private var isWorking = false
         @State private var errorMessage: String?
         @State private var shareItem: ShareFile?
@@ -748,9 +755,16 @@ extension AIInsights {
                         String(localized: "Include photos", comment: "FoodFinder meal export include-photos toggle"),
                         isOn: $includePhotos
                     )
+                    Toggle(
+                        String(
+                            localized: "Include glucose and insulin",
+                            comment: "FoodFinder meal export include-therapy-data toggle"
+                        ),
+                        isOn: $includeTherapyData
+                    )
                     Text(
                         String(
-                            localized: "Creates a ZIP with meals.json, meals.csv, items.csv and optional photos, as a copy you can keep. Glucose is not included.",
+                            localized: "Creates a ZIP with meals.json, meals.csv, items.csv and optional photos, as a copy you can keep. Glucose and insulin are added as research.json.",
                             comment: "FoodFinder meal export explanation"
                         )
                     )
@@ -796,9 +810,14 @@ extension AIInsights {
             isWorking = true
             errorMessage = nil
             let includePhotos = includePhotos
-            DispatchQueue.global(qos: .userInitiated).async {
+            let includeTherapyData = includeTherapyData
+            Task.detached(priority: .userInitiated) {
                 do {
-                    let file = try MealGalleryExport.makeZip(options: .init(includePhotos: includePhotos))
+                    let research = includeTherapyData ? await MealResearchSource.records() : nil
+                    let file = try MealGalleryExport.makeZip(
+                        options: .init(includePhotos: includePhotos),
+                        research: research
+                    )
                     DispatchQueue.main.async {
                         isWorking = false
                         shareItem = ShareFile(url: file.url)

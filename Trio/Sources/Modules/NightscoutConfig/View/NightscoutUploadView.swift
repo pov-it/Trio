@@ -96,6 +96,32 @@ struct NightscoutUploadView: View {
                     Text("Requires Allow Uploading to Nightscout. Supported for Dexcom G6 and G7.")
                 }
             )
+
+            SettingInputSection(
+                decimalValue: $decimalPlaceholder,
+                booleanValue: $state.uploadMealResearch,
+                shouldDisplayHint: $shouldDisplayHint,
+                selectedVerboseHint: Binding(
+                    get: { selectedVerboseHint },
+                    set: {
+                        selectedVerboseHint = $0.map { AnyView($0) }
+                        hintLabel = String(localized: "Upload FoodFinder Meals")
+                        shouldDisplayHint = true
+                    }
+                ),
+                units: state.units,
+                type: .boolean,
+                label: String(localized: "Upload FoodFinder Meals"),
+                miniHint: String(localized: "Add estimates, doses and glucose response of FoodFinder meals to Nightscout."),
+                verboseHint: VStack(alignment: .leading, spacing: 10) {
+                    Text("Default: OFF").bold()
+                    Text(
+                        "Each FoodFinder meal saved from the bolus calculator is uploaded as a note with the estimated and entered carbs, ingredients, bolus and loop state. The glucose curve is added when it is complete."
+                    )
+                    Text("Meals recorded earlier are uploaded too. The notes do not add carbs or insulin, and photos stay on this phone.")
+                    Text("Anyone who can read your Nightscout site can read these notes. Requires Allow Uploading to Nightscout.")
+                }
+            )
         }
         .listSectionSpacing(sectionSpacing)
         .sheet(isPresented: $shouldDisplayHint) {
