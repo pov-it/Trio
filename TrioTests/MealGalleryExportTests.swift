@@ -143,6 +143,81 @@ final class MealGalleryExportTests: XCTestCase {
         XCTAssertEqual(Set(names), ["meals.json", "meals.csv", "items.csv"])
     }
 
+    func testInputsKeepOriginalMediaAndAreExported() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MealInputTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let inputStore = AIInsights.MealInputStore(directory: directory, preparePhoto: { $0 })
+        let input = AIInsights.MealInput(
+            mealID: UUID(),
+            createdAt: Date(timeIntervalSince1970: 1_703_764_800),
+            isAddition: false,
+            description: "two slices",
+            model: "gemini-4-neon",
+            photoEngine: nil,
+            rawResponse: "{}",
+            estimate: []
+        )
+        inputStore.save(
+            input,
+            photos: [Data("one".utf8), Data("two".utf8)],
+            video: Data("clip".utf8),
+            videoMimeType: "video/quicktime"
+        )
+        let saved = try XCTUnwrap(inputStore.inputs().first)
+        XCTAssertEqual(saved.photos.count, 2)
+        XCTAssertEqual(saved.videos, ["\(input.id.uuidString).mov"])
+
+        let store = AIInsights.MealGalleryStore(
+            defaults: UserDefaults(suiteName: "MealGalleryExportTests") ?? .standard,
+            directory: directory
+        )
+        func names(photos: Bool, videos: Bool) throws -> Set<String> {
+            let file = try AIInsights.MealGalleryExport.writeZip(
+                meals: [],
+                inputs: [saved],
+                inputStore: inputStore,
+                store: store,
+                options: .init(includePhotos: photos, includeVideos: videos)
+            )
+            return Set(zipStoredNames(in: try Data(contentsOf: file.url)))
+        }
+        let folder = "inputs/\(input.mealID.uuidString)/"
+        let text: Set = ["meals.json", "meals.csv", "items.csv", "inputs.json"]
+        XCTAssertEqual(try names(photos: false, videos: false), text)
+        XCTAssertEqual(
+            try names(photos: true, videos: true),
+            text.union((saved.photos + saved.videos).map { folder + $0 })
+        )
+    }
+
+    func testOldestVideosAreRemovedFirst() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MealInputTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let inputStore = AIInsights.MealInputStore(directory: directory, maxVideoBytes: 10, preparePhoto: { $0 })
+        var inputs: [AIInsights.MealInput] = []
+        for index in 0 ..< 3 {
+            let input = AIInsights.MealInput(
+                mealID: UUID(),
+                createdAt: Date(timeIntervalSince1970: Double(index)),
+                isAddition: false,
+                estimate: []
+            )
+            inputStore.save(input, photos: [Data("photo".utf8)], video: Data("12345".utf8), videoMimeType: "video/mp4")
+            _ = inputStore.inputs()
+            Thread.sleep(forTimeInterval: 0.05)
+            inputs.append(input)
+        }
+        let saved = inputStore.inputs()
+        XCTAssertEqual(saved.map(\.id), inputs.map(\.id))
+        func exists(_ input: AIInsights.MealInput, _ name: String?) -> Bool {
+            FileManager.default.fileExists(atPath: inputStore.url(of: name ?? "", mealID: input.mealID).path)
+        }
+        XCTAssertEqual(saved.map { exists($0, $0.videos.first) }, [false, true, true])
+        XCTAssertTrue(saved.allSatisfy { exists($0, $0.photos.first) })
+    }
+
     func testOldSnapshotWithoutCitationsStillDecodes() throws {
         let json = """
         {"name":"Apple","portion":"1","carbs":15,"fat":0,"protein":0,"fiber":3,"calories":60,"portionMultiplier":1}

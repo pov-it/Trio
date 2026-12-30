@@ -901,6 +901,15 @@ extension AIInsights {
             var result = result
             result.items = mergeScannedBarcodeItems(into: result.items)
             rescaleCarbEstimateBounds(&result)
+            // A meal that was only filmed carries a still of the clip as its picture, which is not an input.
+            let photos = capturedImages.isEmpty && capturedVideo == nil ? [result.imageData].compactMap { $0 } : capturedImages
+            keepInput(
+                for: result,
+                items: result.items,
+                photos: photos,
+                rawResponse: result.rawResponse,
+                isAddition: false
+            )
             currentResult = result
             lastAddedFoodItemID = result.items.last?.id
             recentResults.insert(result, at: 0)
@@ -915,6 +924,34 @@ extension AIInsights {
             pendingAmountItemID = result.items.first {
                 $0.portion == FoodFinderBarcodeProduct.amountNeededPortion
             }?.id
+        }
+
+        /// Stores the attached photos, video and text with the estimate they led to. Call before the draft is cleared.
+        @MainActor
+        private func keepInput(
+            for result: FoodAnalysisResult,
+            items: [FoodItem],
+            photos: [Data],
+            rawResponse: String?,
+            isAddition: Bool
+        ) {
+            let description = foodDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            let input = AIInsights.MealInput(
+                mealID: result.id,
+                createdAt: Date(),
+                isAddition: isAddition,
+                description: description.isEmpty ? nil : description,
+                model: foodFinderModel,
+                photoEngine: isAddition ? nil : result.photoEngine?.rawValue,
+                rawResponse: rawResponse,
+                estimate: items.map { AIInsights.GalleryFoodSnapshot(item: $0) }
+            )
+            AIInsights.MealInputStore.shared.save(
+                input,
+                photos: photos,
+                video: capturedVideo,
+                videoMimeType: capturedVideoMimeType
+            )
         }
 
         @MainActor
@@ -1635,6 +1672,13 @@ extension AIInsights {
                 }
                 result.items.append(contentsOf: parsed.items)
                 lastAddedFoodItemID = result.items.last?.id
+                keepInput(
+                    for: result,
+                    items: parsed.items,
+                    photos: capturedImages,
+                    rawResponse: response,
+                    isAddition: true
+                )
                 storeUpdatedResult(result)
                 capturedVideo = nil
                 capturedImages.removeAll()
@@ -1716,6 +1760,13 @@ extension AIInsights {
                 guard var result = currentResult else { return }
                 result.items.append(contentsOf: parsed.items)
                 result.items = mergeScannedBarcodeItems(into: result.items)
+                keepInput(
+                    for: result,
+                    items: parsed.items,
+                    photos: images,
+                    rawResponse: candidate.rawResponse,
+                    isAddition: true
+                )
                 storeUpdatedResult(result)
                 beginSourceEnrichment(resultID: result.id, images: images)
                 foodDescription = ""
@@ -1934,12 +1985,16 @@ extension AIInsights {
                     errorMessage = String(localized: "The video estimate did not return any foods. Try again or add a photo.", comment: "FoodFinder empty video estimate")
                     return
                 }
+                var picture = capturedImages.first
+                if picture == nil {
+                    picture = await AIInsights.MealVideoStill.jpeg(from: video, mimeType: capturedVideoMimeType)
+                }
                 let result = FoodAnalysisResult(
                     items: parsed.items,
                     rawResponse: response,
                     timestamp: Date(),
                     source: .aiCamera,
-                    imageData: capturedImages.first,
+                    imageData: picture,
                     mealDescription: context.isEmpty ? parsed.mealName : context,
                     mealName: parsed.mealName,
                     mealPortion: parsed.mealPortion,

@@ -282,6 +282,15 @@ extension AIInsights {
             return try? Data(contentsOf: url)
         }
 
+        /// The best stored picture of a meal: the HD photo, else its thumbnail.
+        func pictureURL(forMealID id: UUID) -> URL? {
+            [Self.photoFilename(for: id), "\(id.uuidString).jpg"]
+                .compactMap { galleryDirectoryURL?.appendingPathComponent($0, isDirectory: false) }
+                .first { url in
+                    ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > 0
+                }
+        }
+
         // MARK: - Index persistence
 
         /// Returns the gallery index sorted newest-first, one entry per meal. Entries this build cannot read are

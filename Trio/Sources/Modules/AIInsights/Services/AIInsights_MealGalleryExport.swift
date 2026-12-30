@@ -21,15 +21,18 @@ extension AIInsights {
 
         struct Options: Sendable {
             var includePhotos: Bool
+            var includeVideos: Bool
             var timeZone: TimeZone
             var now: Date
 
             init(
                 includePhotos: Bool,
+                includeVideos: Bool = false,
                 timeZone: TimeZone = .current,
                 now: Date = Date()
             ) {
                 self.includePhotos = includePhotos
+                self.includeVideos = includeVideos
                 self.timeZone = timeZone
                 self.now = now
             }
@@ -41,16 +44,24 @@ extension AIInsights {
             let photoCount: Int
         }
 
-        /// Collects local meals and writes `meals.json`, `meals.csv` and optional
-        /// `photos/` into a ZIP in the temporary directory.
+        /// Collects local meals and writes `meals.json`, `meals.csv`, `items.csv`, `inputs.json` and the optional
+        /// original photos and videos into a ZIP in the temporary directory.
         static func makeZip(
             options: Options,
             research: [MealResearchRecord]? = nil,
+            inputStore: MealInputStore = .shared,
             store: MealGalleryStore = .shared,
             defaults: UserDefaults = .standard
         ) throws -> File {
             let meals = collectMeals(store: store, defaults: defaults)
-            return try writeZip(meals: meals, research: research, store: store, options: options)
+            return try writeZip(
+                meals: meals,
+                inputs: inputStore.inputs(),
+                inputStore: inputStore,
+                research: research,
+                store: store,
+                options: options
+            )
         }
 
         // MARK: - Collect
@@ -200,23 +211,54 @@ extension AIInsights {
 
         static func writeZip(
             meals: [ExportMeal],
+            inputs: [MealInput] = [],
+            inputStore: MealInputStore = .shared,
             research: [MealResearchRecord]? = nil,
             store: MealGalleryStore,
             options: Options
         ) throws -> File {
             var rows = meals
-            var photoFiles: [(name: String, data: Data)] = []
+            var mediaFiles: [(name: String, content: ZipStore.Content)] = []
+            var photoCount = 0
+            let exportedInputs = inputs.map { input in
+                func files(_ names: [String], included: Bool) -> [String] {
+                    guard included else { return [] }
+                    return names.compactMap { name in
+                        let url = inputStore.url(of: name, mealID: input.mealID)
+                        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+                        let path = "inputs/\(input.mealID.uuidString)/\(name)"
+                        mediaFiles.append((path, .file(url)))
+                        return path
+                    }
+                }
+                let photos = files(input.photos, included: options.includePhotos)
+                photoCount += photos.count
+                return EncodedInput(
+                    input: input,
+                    timestamp: formatTimestamp(input.createdAt, timeZone: options.timeZone),
+                    photos: photos,
+                    videos: files(input.videos, included: options.includeVideos)
+                )
+            }
             if options.includePhotos {
                 for index in rows.indices {
-                    if let data = rows[index].inlinePhoto, !data.isEmpty {
-                        let name = "photos/\(rows[index].id.uuidString).jpg"
-                        rows[index].photoFilename = name
-                        photoFiles.append((name, data))
-                    } else if let data = photoData(for: rows[index], store: store) {
-                        let name = "photos/\(rows[index].id.uuidString).jpg"
-                        rows[index].photoFilename = name
-                        photoFiles.append((name, data))
+                    let id = rows[index].id
+                    if let original = exportedInputs.first(where: { $0.mealID == id.uuidString })?.photos.first {
+                        rows[index].photoFilename = original
+                        continue
                     }
+                    let content: ZipStore.Content
+                    if let data = rows[index].inlinePhoto, !data.isEmpty {
+                        content = .data(data)
+                    } else if let url = store.pictureURL(forMealID: id) {
+                        content = .file(url)
+                    } else {
+                        continue
+                    }
+                    let name = "photos/\(id.uuidString).jpg"
+                    rows[index].photoFilename = name
+                    mediaFiles.append((name, content))
+                    photoCount += 1
                 }
             }
 
@@ -233,41 +275,31 @@ extension AIInsights {
             let stamp = fileStamp(options.now, timeZone: options.timeZone)
             let zipURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("FoodFinder-meals-\(stamp).zip", isDirectory: false)
-            if FileManager.default.fileExists(atPath: zipURL.path) {
-                try FileManager.default.removeItem(at: zipURL)
-            }
+            removeEarlierExports()
 
-            var entries: [(String, Data)] = [
-                ("meals.json", json),
-                ("meals.csv", csv),
-                ("items.csv", itemsCSVData(rows: rows, timeZone: options.timeZone))
+            var entries: [(name: String, content: ZipStore.Content)] = [
+                ("meals.json", .data(json)),
+                ("meals.csv", .data(csv)),
+                ("items.csv", .data(itemsCSVData(rows: rows, timeZone: options.timeZone)))
             ]
-            if let research {
-                try entries.append(("research.json", JSONCoding.encoder.encode(research)))
+            if !exportedInputs.isEmpty {
+                try entries.append(("inputs.json", .data(encoder.encode(exportedInputs))))
             }
-            entries.append(contentsOf: photoFiles)
+            if let research {
+                try entries.append(("research.json", .data(JSONCoding.encoder.encode(research))))
+            }
+            entries.append(contentsOf: mediaFiles)
             try ZipStore.write(entries: entries, to: zipURL)
-            return File(url: zipURL, mealCount: rows.count, photoCount: photoFiles.count)
+            return File(url: zipURL, mealCount: rows.count, photoCount: photoCount)
         }
 
-        static func photoData(for meal: ExportMeal, store: MealGalleryStore) -> Data? {
-            if let hd = store.photoData(forMealID: meal.id), !hd.isEmpty {
-                return hd
+        /// An export with videos can be gigabytes, so the previous one does not stay behind in the temporary folder.
+        private static func removeEarlierExports() {
+            let folder = FileManager.default.temporaryDirectory
+            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            for file in files where file.lastPathComponent.hasPrefix("FoodFinder-meals-") && file.pathExtension == "zip" {
+                try? FileManager.default.removeItem(at: file)
             }
-            if let thumb = store.thumbnailData(forMealID: meal.id), !thumb.isEmpty {
-                return thumb
-            }
-            if let name = meal.thumbnailFilename, !name.isEmpty {
-                let item = MealGalleryStore.GalleryItem(
-                    id: meal.id,
-                    date: meal.timestampDate,
-                    mealName: meal.title,
-                    totalCarbs: meal.carbs,
-                    thumbnailFilename: name
-                )
-                return store.thumbnailData(for: item)
-            }
-            return nil
         }
 
         static func formatTimestamp(_ date: Date, timeZone: TimeZone) -> String {
@@ -623,73 +655,142 @@ extension AIInsights {
         }
     }
 
+    /// A `MealInput` with the paths of its media inside the ZIP. `mealID` matches `id` in `meals.json` and
+    /// `foodResultID` in `research.json`.
+    struct EncodedInput: Encodable {
+        var id: String
+        var mealID: String
+        var timestamp: String
+        var isAddition: Bool
+        var description: String?
+        var model: String?
+        var photoEngine: String?
+        var rawResponse: String?
+        var estimate: [EncodedItem]
+        var photos: [String]
+        var videos: [String]
+
+        init(input: MealInput, timestamp: String, photos: [String], videos: [String]) {
+            id = input.id.uuidString
+            mealID = input.mealID.uuidString
+            self.timestamp = timestamp
+            isAddition = input.isAddition
+            description = input.description
+            model = input.model
+            photoEngine = input.photoEngine
+            rawResponse = input.rawResponse
+            estimate = input.estimate.map { ExportItem(snapshot: $0).encoded }
+            self.photos = photos
+            self.videos = videos
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, timestamp, description, model, estimate, photos, videos
+            case mealID = "meal_id"
+            case isAddition = "is_addition"
+            case photoEngine = "photo_engine"
+            case rawResponse = "raw_response"
+        }
+    }
+
     // MARK: - ZIP (store method)
 
     enum ZipStore {
-        static func write(entries: [(String, Data)], to url: URL) throws {
-            var data = Data()
-            var central = Data()
-            var offset: UInt32 = 0
-            var count: UInt16 = 0
-            let now = Date()
-            for (name, payload) in entries {
-                let nameData = Data(name.utf8)
-                let crc = crc32(payload)
-                let size = UInt32(payload.count)
-                let dos = dosDateTime(now)
-                var local = Data()
-                local.append(contentsOf: UInt32(0x0403_4b50).littleEndianBytes)
-                local.append(contentsOf: UInt16(20).littleEndianBytes)
-                local.append(contentsOf: UInt16(0).littleEndianBytes)
-                local.append(contentsOf: UInt16(0).littleEndianBytes)
-                local.append(contentsOf: dos.time.littleEndianBytes)
-                local.append(contentsOf: dos.date.littleEndianBytes)
-                local.append(contentsOf: crc.littleEndianBytes)
-                local.append(contentsOf: size.littleEndianBytes)
-                local.append(contentsOf: size.littleEndianBytes)
-                local.append(contentsOf: UInt16(nameData.count).littleEndianBytes)
-                local.append(contentsOf: UInt16(0).littleEndianBytes)
-                local.append(nameData)
-                local.append(payload)
-                data.append(local)
+        enum Content {
+            case data(Data)
+            case file(URL)
 
-                var dir = Data()
-                dir.append(contentsOf: UInt32(0x0201_4b50).littleEndianBytes)
-                dir.append(contentsOf: UInt16(20).littleEndianBytes)
-                dir.append(contentsOf: UInt16(20).littleEndianBytes)
-                dir.append(contentsOf: UInt16(0).littleEndianBytes)
-                dir.append(contentsOf: UInt16(0).littleEndianBytes)
-                dir.append(contentsOf: dos.time.littleEndianBytes)
-                dir.append(contentsOf: dos.date.littleEndianBytes)
-                dir.append(contentsOf: crc.littleEndianBytes)
-                dir.append(contentsOf: size.littleEndianBytes)
-                dir.append(contentsOf: size.littleEndianBytes)
-                dir.append(contentsOf: UInt16(nameData.count).littleEndianBytes)
-                dir.append(contentsOf: UInt16(0).littleEndianBytes)
-                dir.append(contentsOf: UInt16(0).littleEndianBytes)
-                dir.append(contentsOf: UInt16(0).littleEndianBytes)
-                dir.append(contentsOf: UInt16(0).littleEndianBytes)
-                dir.append(contentsOf: UInt32(0).littleEndianBytes)
-                dir.append(contentsOf: offset.littleEndianBytes)
-                dir.append(nameData)
-                central.append(dir)
-
-                offset += UInt32(local.count)
-                count += 1
+            func load() throws -> Data {
+                switch self {
+                case let .data(data): return data
+                case let .file(url): return try Data(contentsOf: url)
+                }
             }
-            let centralOffset = offset
-            data.append(central)
+        }
+
+        enum Failure: Error {
+            /// More than 4 GB or 65,535 files, the limits of this ZIP format.
+            case tooLarge
+        }
+
+        /// Writes one entry at a time, so memory use stays at the size of the largest file.
+        static func write(entries: [(name: String, content: Content)], to url: URL) throws {
+            guard entries.count <= Int(UInt16.max) else { throw Failure.tooLarge }
+            try Data().write(to: url)
+            let handle = try FileHandle(forWritingTo: url)
+            do {
+                try write(entries: entries, to: handle)
+                try handle.close()
+            } catch {
+                try? handle.close()
+                try? FileManager.default.removeItem(at: url)
+                throw error
+            }
+        }
+
+        private static func write(entries: [(name: String, content: Content)], to handle: FileHandle) throws {
+            var central = Data()
+            var offset = 0
+            let dos = dosDateTime(Date())
+            for entry in entries {
+                try autoreleasepool {
+                    let payload = try entry.content.load()
+                    let nameData = Data(entry.name.utf8)
+                    let end = offset + 30 + nameData.count + payload.count
+                    guard end + central.count <= Int(UInt32.max) else { throw Failure.tooLarge }
+                    let crc = crc32(payload)
+                    let size = UInt32(payload.count)
+                    var local = Data()
+                    local.append(contentsOf: UInt32(0x0403_4b50).littleEndianBytes)
+                    local.append(contentsOf: UInt16(20).littleEndianBytes)
+                    local.append(contentsOf: UInt16(0).littleEndianBytes)
+                    local.append(contentsOf: UInt16(0).littleEndianBytes)
+                    local.append(contentsOf: dos.time.littleEndianBytes)
+                    local.append(contentsOf: dos.date.littleEndianBytes)
+                    local.append(contentsOf: crc.littleEndianBytes)
+                    local.append(contentsOf: size.littleEndianBytes)
+                    local.append(contentsOf: size.littleEndianBytes)
+                    local.append(contentsOf: UInt16(nameData.count).littleEndianBytes)
+                    local.append(contentsOf: UInt16(0).littleEndianBytes)
+                    local.append(nameData)
+                    try handle.write(contentsOf: local)
+                    try handle.write(contentsOf: payload)
+
+                    var dir = Data()
+                    dir.append(contentsOf: UInt32(0x0201_4b50).littleEndianBytes)
+                    dir.append(contentsOf: UInt16(20).littleEndianBytes)
+                    dir.append(contentsOf: UInt16(20).littleEndianBytes)
+                    dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                    dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                    dir.append(contentsOf: dos.time.littleEndianBytes)
+                    dir.append(contentsOf: dos.date.littleEndianBytes)
+                    dir.append(contentsOf: crc.littleEndianBytes)
+                    dir.append(contentsOf: size.littleEndianBytes)
+                    dir.append(contentsOf: size.littleEndianBytes)
+                    dir.append(contentsOf: UInt16(nameData.count).littleEndianBytes)
+                    dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                    dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                    dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                    dir.append(contentsOf: UInt16(0).littleEndianBytes)
+                    dir.append(contentsOf: UInt32(0).littleEndianBytes)
+                    dir.append(contentsOf: UInt32(offset).littleEndianBytes)
+                    dir.append(nameData)
+                    central.append(dir)
+                    offset = end
+                }
+            }
+            guard offset + central.count <= Int(UInt32.max) else { throw Failure.tooLarge }
             var end = Data()
             end.append(contentsOf: UInt32(0x0605_4b50).littleEndianBytes)
             end.append(contentsOf: UInt16(0).littleEndianBytes)
             end.append(contentsOf: UInt16(0).littleEndianBytes)
-            end.append(contentsOf: count.littleEndianBytes)
-            end.append(contentsOf: count.littleEndianBytes)
+            end.append(contentsOf: UInt16(entries.count).littleEndianBytes)
+            end.append(contentsOf: UInt16(entries.count).littleEndianBytes)
             end.append(contentsOf: UInt32(central.count).littleEndianBytes)
-            end.append(contentsOf: centralOffset.littleEndianBytes)
+            end.append(contentsOf: UInt32(offset).littleEndianBytes)
             end.append(contentsOf: UInt16(0).littleEndianBytes)
-            data.append(end)
-            try data.write(to: url, options: .atomic)
+            try handle.write(contentsOf: central)
+            try handle.write(contentsOf: end)
         }
 
         static func crc32(_ data: Data) -> UInt32 {
@@ -743,6 +844,7 @@ extension AIInsights {
     struct MealGalleryExportSheet: View {
         @Environment(\.dismiss) private var dismiss
         @State private var includePhotos = true
+        @State private var includeVideos = true
         @State private var includeTherapyData = false
         @State private var isWorking = false
         @State private var errorMessage: String?
@@ -756,6 +858,10 @@ extension AIInsights {
                         isOn: $includePhotos
                     )
                     Toggle(
+                        String(localized: "Include videos", comment: "FoodFinder meal export include-videos toggle"),
+                        isOn: $includeVideos
+                    )
+                    Toggle(
                         String(
                             localized: "Include glucose and insulin",
                             comment: "FoodFinder meal export include-therapy-data toggle"
@@ -764,7 +870,7 @@ extension AIInsights {
                     )
                     Text(
                         String(
-                            localized: "Creates a ZIP with meals.json, meals.csv, items.csv and optional photos, as a copy you can keep. Glucose and insulin are added as research.json.",
+                            localized: "Creates a ZIP with your meals and the original input of each estimate, as a copy you can keep.",
                             comment: "FoodFinder meal export explanation"
                         )
                     )
@@ -810,12 +916,13 @@ extension AIInsights {
             isWorking = true
             errorMessage = nil
             let includePhotos = includePhotos
+            let includeVideos = includeVideos
             let includeTherapyData = includeTherapyData
             Task.detached(priority: .userInitiated) {
                 do {
                     let research = includeTherapyData ? await MealResearchSource.records() : nil
                     let file = try MealGalleryExport.makeZip(
-                        options: .init(includePhotos: includePhotos),
+                        options: .init(includePhotos: includePhotos, includeVideos: includeVideos),
                         research: research
                     )
                     DispatchQueue.main.async {
@@ -823,12 +930,16 @@ extension AIInsights {
                         shareItem = ShareFile(url: file.url)
                     }
                 } catch {
-                    DispatchQueue.main.async {
-                        isWorking = false
-                        errorMessage = String(
-                            localized: "Couldn't create the export.",
-                            comment: "FoodFinder meal export failure"
+                    var message = String(localized: "Couldn't create the export.", comment: "FoodFinder meal export failure")
+                    if case ZipStore.Failure.tooLarge = error {
+                        message = String(
+                            localized: "The export is larger than 4 GB. Turn off videos and try again.",
+                            comment: "FoodFinder meal export too large"
                         )
+                    }
+                    DispatchQueue.main.async { [message] in
+                        isWorking = false
+                        errorMessage = message
                     }
                 }
             }

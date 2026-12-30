@@ -34,6 +34,7 @@
 		AABBCC00000000000000C0F2 /* AIInsights_MealGalleryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F2 /* AIInsights_MealGalleryStore.swift */; };
 		AABBCC00000000000000C112 /* AIInsights_MealGalleryExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B112 /* AIInsights_MealGalleryExport.swift */; };
 		AABBCC00000000000000C113 /* AIInsights_MealResearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B113 /* AIInsights_MealResearch.swift */; };
+		AABBCC00000000000000C114 /* AIInsights_MealInputStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B114 /* AIInsights_MealInputStore.swift */; };
 		AABBCC00000000000000C0F6 /* AIInsights_PostMealSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F6 /* AIInsights_PostMealSummary.swift */; };
 		AABBCC00000000000000C0F7 /* AIInsights_MealEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F7 /* AIInsights_MealEvent.swift */; };
 		AABBCC00000000000000C0F8 /* AIInsights_MealEventStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCC00000000000000B0F8 /* AIInsights_MealEventStore.swift */; };
@@ -526,6 +527,7 @@
 		AABBCC00000000000000B0F2 /* AIInsights_MealGalleryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealGalleryStore.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B112 /* AIInsights_MealGalleryExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealGalleryExport.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B113 /* AIInsights_MealResearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealResearch.swift; sourceTree = SOURCE_ROOT; };
+		AABBCC00000000000000B114 /* AIInsights_MealInputStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealInputStore.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0F6 /* AIInsights_PostMealSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_PostMealSummary.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0F7 /* AIInsights_MealEvent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealEvent.swift; sourceTree = SOURCE_ROOT; };
 		AABBCC00000000000000B0F8 /* AIInsights_MealEventStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trio/Sources/Modules/AIInsights/Services/AIInsights_MealEventStore.swift; sourceTree = SOURCE_ROOT; };
@@ -2584,6 +2586,7 @@
 				AABBCC00000000000000B0F2 /* AIInsights_MealGalleryStore.swift */,
 				AABBCC00000000000000B112 /* AIInsights_MealGalleryExport.swift */,
 				AABBCC00000000000000B113 /* AIInsights_MealResearch.swift */,
+				AABBCC00000000000000B114 /* AIInsights_MealInputStore.swift */,
 				AABBCC00000000000000B0F6 /* AIInsights_PostMealSummary.swift */,
 				AABBCC00000000000000B0BD /* AIInsights_PeriodicRecap.swift */,
 				AABBCC00000000000000B0F1 /* AIInsights_RecapNotifier.swift */,
@@ -3004,6 +3007,7 @@
 				AABBCC00000000000000C0F2 /* AIInsights_MealGalleryStore.swift in Sources */,
 				AABBCC00000000000000C112 /* AIInsights_MealGalleryExport.swift in Sources */,
 				AABBCC00000000000000C113 /* AIInsights_MealResearch.swift in Sources */,
+				AABBCC00000000000000C114 /* AIInsights_MealInputStore.swift in Sources */,
 				AABBCC00000000000000C0F6 /* AIInsights_PostMealSummary.swift in Sources */,
 				AABBCC00000000000000C0F4 /* AIInsights_MealGalleryModels.swift in Sources */,
 				AABBCC00000000000000C0F7 /* AIInsights_MealEvent.swift in Sources */,
