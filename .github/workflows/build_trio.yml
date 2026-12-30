@@ -267,7 +267,7 @@ jobs:
           export GEM_HOME="$RUNNER_TEMP/gems" PATH="$RUNNER_TEMP/gems/bin:$PATH"
           echo "GEM_HOME=$GEM_HOME" >> "$GITHUB_ENV"
           echo "$GEM_HOME/bin" >> "$GITHUB_PATH"
-          gem install bundler --version "$(tail -n 1 Gemfile.lock | tr -d ' ')" --no-document
+          gem install bundler --version "$(awk 'END{print $1}' Gemfile.lock)" --no-document
           bundle config set --local path "$RUNNER_TEMP/bundle"
           bundle install
           # Do not print the match tables, same as in the build job
