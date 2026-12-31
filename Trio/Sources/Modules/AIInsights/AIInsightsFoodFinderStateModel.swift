@@ -813,8 +813,8 @@ extension AIInsights {
         func attachVideo(_ data: Data, mimeType: String) {
             guard !data.isEmpty else { return }
             // Inline Gemini video is capped well below the API limit so a long library clip cannot stall the request.
-            guard data.count <= 20_000_000 else {
-                errorMessage = String(localized: "That video is too large. Record a clip under 20 seconds.", comment: "FoodFinder video size error")
+            guard data.count <= CameraCaptureView.maxVideoBytes else {
+                errorMessage = String(localized: "That video is too large", comment: "FoodFinder camera toast")
                 return
             }
             capturedVideo = data
@@ -3022,7 +3022,7 @@ extension AIInsights {
                 videoMimeType: videoMimeType,
                 responseFormat: foodFinderResponseFormat,
                 disableThinking: true,
-                timeout: videoData == nil ? 20 : 60
+                timeout: videoData == nil ? 20 : 120
             )
 
             let response = try await sendFoodFinder(request)

@@ -2,6 +2,7 @@ import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Camera Capture (custom AVCapture-based with explicit flash toggle)
 
@@ -11,18 +12,24 @@ extension AIInsights {
     /// hid those behind small icons that users missed.
     struct CameraCaptureView: UIViewControllerRepresentable {
         static let mealPhotoTarget = 3
+        /// A recording stops by itself here, so the clip stays small enough to send to Gemini in one request.
+        static let maxVideoSeconds = 60
+        static let maxVideoBytes = 20_000_000
 
         @Environment(\.dismiss) var dismiss
         var targetCount: Int = Self.mealPhotoTarget
         /// Called for each new product barcode seen while the camera is open. The camera stays open;
         /// report the result through the completion so it can show a confirmation.
         var onBarcodeScanned: ((String, @escaping (CameraBarcodeOutcome) -> Void) -> Void)?
+        /// The recorded or chosen video with its MIME type. Without it the camera only takes photos.
+        var onVideoCaptured: ((Data, String) -> Void)?
         var onImagesCaptured: ([Data]) -> Void
 
         func makeUIViewController(context: Context) -> AICameraCaptureViewController {
             let vc = AICameraCaptureViewController()
             vc.targetCount = max(1, targetCount)
             vc.onBarcodeScanned = onBarcodeScanned
+            vc.onVideoCaptured = onVideoCaptured
             vc.onCapturedBatch = { images in
                 if !images.isEmpty {
                     onImagesCaptured(images)
@@ -113,18 +120,33 @@ extension AIInsights {
     }
 
     /// Backing view-controller for `CameraCaptureView`.
-    /// Stays open after each shot until `targetCount` (default 3) or Done.
+    /// Stays open after each shot until `targetCount` (default 3) or Done. Holding the shutter starts a video,
+    /// which keeps recording after the finger is lifted until the shutter is tapped again.
     final class AICameraCaptureViewController: UIViewController, AVCapturePhotoCaptureDelegate, PHPickerViewControllerDelegate,
         AVCaptureMetadataOutputObjectsDelegate
     {
+        private enum Recording: Equatable {
+            case idle
+            case starting
+            case running(since: Date)
+            case stopping
+        }
+
         var onBarcodeScanned: ((String, @escaping (CameraBarcodeOutcome) -> Void) -> Void)?
+        var onVideoCaptured: ((Data, String) -> Void)?
         var onCapturedBatch: (([Data]) -> Void)?
         var onCancel: (() -> Void)?
         var targetCount: Int = CameraCaptureView.mealPhotoTarget
 
         private let session = AVCaptureSession()
+        private lazy var recorder = MealVideoRecorder(session: session)
         private let photoOutput = AVCapturePhotoOutput()
         private let metadataOutput = AVCaptureMetadataOutput()
+        private var recording = Recording.idle
+        private var recordingClock: Timer?
+        private var video: (data: Data, mimeType: String)?
+        private weak var stopMark: UIView?
+        private weak var libraryButton: UIButton?
         private var scannedCodes = Set<String>()
         private var scannedCount = 0
         private weak var toastLabel: CameraToastLabel?
@@ -152,9 +174,8 @@ extension AIInsights {
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            if session.isRunning {
-                session.stopRunning()
-            }
+            recordingClock?.invalidate()
+            recorder.stopSession()
         }
 
         override func viewDidLayoutSubviews() {
@@ -191,9 +212,9 @@ extension AIInsights {
             view.layer.insertSublayer(preview, at: 0)
             previewLayer = preview
 
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.session.startRunning()
-            }
+            recorder.onStart = { [weak self] in self?.recordingStarted() }
+            recorder.onFinish = { [weak self] data in self?.recordingEnded(with: data) }
+            recorder.startSession()
         }
 
         private func configureUI() {
@@ -223,7 +244,7 @@ extension AIInsights {
 
             let count = UILabel()
             count.textColor = .white
-            count.font = .boldSystemFont(ofSize: 15)
+            count.font = .monospacedDigitSystemFont(ofSize: 15, weight: .bold)
             count.textAlignment = .center
             count.translatesAutoresizingMaskIntoConstraints = false
             topBar.addSubview(count)
@@ -274,6 +295,7 @@ extension AIInsights {
             library.translatesAutoresizingMaskIntoConstraints = false
             library.addTarget(self, action: #selector(libraryTapped), for: .touchUpInside)
             bottomBar.addSubview(library)
+            libraryButton = library
 
             let capture = UIButton(type: .system)
             capture.translatesAutoresizingMaskIntoConstraints = false
@@ -284,6 +306,20 @@ extension AIInsights {
             capture.addTarget(self, action: #selector(captureTapped), for: .touchUpInside)
             bottomBar.addSubview(capture)
             captureButton = capture
+            if onVideoCaptured != nil {
+                let hold = UILongPressGestureRecognizer(target: self, action: #selector(captureHeld(_:)))
+                hold.minimumPressDuration = 0.4
+                capture.addGestureRecognizer(hold)
+            }
+
+            let stop = UIView()
+            stop.translatesAutoresizingMaskIntoConstraints = false
+            stop.backgroundColor = .systemRed
+            stop.layer.cornerRadius = 6
+            stop.isUserInteractionEnabled = false
+            stop.isHidden = true
+            capture.addSubview(stop)
+            stopMark = stop
 
             NSLayoutConstraint.activate([
                 topBar.topAnchor.constraint(equalTo: view.topAnchor),
@@ -330,6 +366,11 @@ extension AIInsights {
                 capture.widthAnchor.constraint(equalToConstant: 72),
                 capture.heightAnchor.constraint(equalToConstant: 72),
 
+                stop.centerXAnchor.constraint(equalTo: capture.centerXAnchor),
+                stop.centerYAnchor.constraint(equalTo: capture.centerYAnchor),
+                stop.widthAnchor.constraint(equalToConstant: 28),
+                stop.heightAnchor.constraint(equalToConstant: 28),
+
                 library.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 28),
                 library.centerYAnchor.constraint(equalTo: capture.centerYAnchor),
                 library.widthAnchor.constraint(equalToConstant: 36),
@@ -345,12 +386,41 @@ extension AIInsights {
             if scannedCount > 0 {
                 countText += "  ·  ▮ \(scannedCount)"
             }
+            if video != nil {
+                countText += "  ·  ▶"
+            }
+            let isRecording = recording != .idle
+            if isRecording {
+                var seconds = 0
+                if case let .running(start) = recording { seconds = Int(Date().timeIntervalSince(start)) }
+                countText = String(format: "%d:%02d", seconds / 60, seconds % 60)
+            }
             countLabel?.text = countText
-            let hasContent = taken > 0 || scannedCount > 0
-            doneButton?.isEnabled = hasContent
-            doneButton?.alpha = hasContent ? 1 : 0.45
-            captureButton?.isEnabled = !isCapturing && taken < targetCount
-            captureButton?.alpha = (taken < targetCount) ? 1 : 0.4
+            countLabel?.textColor = isRecording ? .systemRed : .white
+            hintCaption?.isHidden = isRecording
+            let hasContent = taken > 0 || scannedCount > 0 || video != nil
+            doneButton?.isEnabled = hasContent && !isRecording
+            doneButton?.alpha = hasContent && !isRecording ? 1 : 0.45
+            for button in [flashButton, libraryButton] {
+                button?.isEnabled = !isRecording
+                button?.alpha = isRecording ? 0.45 : 1
+            }
+            let canTakePhoto = taken < targetCount
+            // Stays enabled at the photo limit, because a video can still be recorded.
+            captureButton?.isEnabled = !isCapturing && (canTakePhoto || isRecording || onVideoCaptured != nil)
+            captureButton?.alpha = canTakePhoto || isRecording ? 1 : 0.4
+            stopMark?.isHidden = !isRecording
+            captureButton?.accessibilityLabel = isRecording
+                ? NSLocalizedString("Stop recording", comment: "FoodFinder camera shutter while a video is recorded")
+                : NSLocalizedString("Take photo", comment: "FoodFinder camera shutter")
+            captureButton?.accessibilityCustomActions = isRecording || onVideoCaptured == nil ? nil : [
+                UIAccessibilityCustomAction(
+                    name: NSLocalizedString("Record video", comment: "FoodFinder record meal video")
+                ) { [weak self] _ in
+                    self?.startRecording()
+                    return true
+                }
+            ]
         }
 
         /// A soft, always-on cue instead of fixed camera angles: photos and barcodes both work here.
@@ -471,7 +541,55 @@ extension AIInsights {
             flashButton?.setImage(UIImage(systemName: iconName), for: .normal)
         }
 
+        // MARK: Video
+
+        @objc private func captureHeld(_ hold: UILongPressGestureRecognizer) {
+            guard hold.state == .began else { return }
+            // A long press on the stop button has to stop too.
+            if recording == .idle { startRecording() } else { stopRecording() }
+        }
+
+        private func startRecording() {
+            guard recording == .idle, !didFinish, !isCapturing, device != nil else { return }
+            recording = .starting
+            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+            refreshChrome()
+            recorder.record()
+        }
+
+        private func stopRecording() {
+            guard case .running = recording else { return }
+            recording = .stopping
+            refreshChrome()
+            recorder.stop()
+        }
+
+        private func recordingStarted() {
+            guard recording == .starting else { return }
+            recording = .running(since: Date())
+            recordingClock = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshChrome() }
+            }
+            refreshChrome()
+        }
+
+        private func recordingEnded(with data: Data?) {
+            recordingClock?.invalidate()
+            recording = .idle
+            if let data, !data.isEmpty {
+                video = (data, "video/quicktime")
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } else if !didFinish {
+                showToast(NSLocalizedString("Video not recorded", comment: "FoodFinder camera toast"), kind: .warning)
+            }
+            refreshChrome()
+        }
+
         @objc private func captureTapped() {
+            guard recording == .idle else {
+                stopRecording()
+                return
+            }
             guard !isCapturing, capturedJPEGs.count < targetCount else { return }
             isCapturing = true
             refreshChrome()
@@ -483,10 +601,15 @@ extension AIInsights {
         }
 
         @objc private func libraryTapped() {
-            guard capturedJPEGs.count < targetCount else { return }
+            let remaining = max(0, targetCount - capturedJPEGs.count)
+            guard remaining > 0 || onVideoCaptured != nil else { return }
             var config = PHPickerConfiguration()
-            config.filter = .images
-            config.selectionLimit = max(1, targetCount - capturedJPEGs.count)
+            if onVideoCaptured != nil {
+                config.filter = remaining > 0 ? PHPickerFilter.any(of: [.images, .videos]) : PHPickerFilter.videos
+            } else {
+                config.filter = .images
+            }
+            config.selectionLimit = max(1, remaining)
             let picker = PHPickerViewController(configuration: config)
             picker.delegate = self
             present(picker, animated: true)
@@ -519,6 +642,13 @@ extension AIInsights {
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             picker.dismiss(animated: true)
             guard !results.isEmpty else { return }
+            if onVideoCaptured != nil,
+               let movie = results.map(\.itemProvider).first(where: {
+                   !$0.canLoadObject(ofClass: UIImage.self) && $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+               })
+            {
+                attachVideo(from: movie)
+            }
             let remaining = max(0, targetCount - capturedJPEGs.count)
             let group = DispatchGroup()
             let lock = NSLock()
@@ -546,6 +676,29 @@ extension AIInsights {
             }
         }
 
+        private func attachVideo(from provider: NSItemProvider) {
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [weak self] url, _ in
+                let size = url.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }
+                let isTooLarge = (size ?? 0) > CameraCaptureView.maxVideoBytes
+                let data = isTooLarge ? nil : url.flatMap { try? Data(contentsOf: $0) }
+                let mimeType = url?.pathExtension.lowercased() == "mov" ? "video/quicktime" : "video/mp4"
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if let data {
+                        self.video = (data, mimeType)
+                        self.refreshChrome()
+                    } else {
+                        self.showToast(
+                            isTooLarge
+                                ? NSLocalizedString("That video is too large", comment: "FoodFinder camera toast")
+                                : NSLocalizedString("That video could not be opened.", comment: "FoodFinder video load error"),
+                            kind: .warning
+                        )
+                    }
+                }
+            }
+        }
+
         private func appendPhoto(_ data: Data) {
             guard !didFinish, capturedJPEGs.count < targetCount else { return }
             capturedJPEGs.append(data)
@@ -559,7 +712,124 @@ extension AIInsights {
             guard !didFinish else { return }
             didFinish = true
             let photos = capturedJPEGs
+            if let video {
+                onVideoCaptured?(video.data, video.mimeType)
+            }
             onCapturedBatch?(photos)
+        }
+    }
+
+    /// Records a video on the session of the meal camera. The movie output and microphone are only attached meanwhile.
+    ///
+    /// All session work runs on `queue`, because changes to a session may not overlap.
+    final class MealVideoRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
+        /// Set once, before the session starts.
+        var onStart: (@MainActor () -> Void)?
+        /// The video, or nil when nothing usable was recorded.
+        var onFinish: (@MainActor (Data?) -> Void)?
+
+        private let session: AVCaptureSession
+        private let output = AVCaptureMovieFileOutput()
+        private var microphone: AVCaptureDeviceInput?
+        private let queue = DispatchQueue(label: "trio.ai.camera.session", qos: .userInitiated)
+
+        init(session: AVCaptureSession) {
+            self.session = session
+        }
+
+        func startSession() {
+            queue.async { [self] in session.startRunning() }
+        }
+
+        func stopSession() {
+            queue.async { [self] in
+                if output.isRecording { output.stopRecording() }
+                if session.isRunning { session.stopRunning() }
+            }
+        }
+
+        /// Asks for the microphone the first time. Without access the video has no sound.
+        func record() {
+            AVCaptureDevice.requestAccess(for: .audio) { [self] hasMicrophone in
+                queue.async { [self] in begin(withSound: hasMicrophone) }
+            }
+        }
+
+        func stop() {
+            queue.async { [self] in output.stopRecording() }
+        }
+
+        private func begin(withSound: Bool) {
+            session.beginConfiguration()
+            if session.canSetSessionPreset(.hd1280x720) {
+                session.sessionPreset = .hd1280x720
+            }
+            if withSound,
+               let device = AVCaptureDevice.default(for: .audio),
+               let input = try? AVCaptureDeviceInput(device: device),
+               session.canAddInput(input)
+            {
+                session.addInput(input)
+                microphone = input
+            }
+            if session.canAddOutput(output) {
+                session.addOutput(output)
+            }
+            session.commitConfiguration()
+
+            guard session.isRunning, let connection = output.connection(with: .video), connection.isActive else {
+                finish(with: nil)
+                return
+            }
+            if connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
+            if output.availableVideoCodecTypes.contains(.h264),
+               output.supportedOutputSettingsKeys(for: connection).contains(AVVideoCompressionPropertiesKey)
+            {
+                let compression: [String: Any] = [AVVideoAverageBitRateKey: 2_200_000]
+                output.setOutputSettings(
+                    [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoCompressionPropertiesKey: compression],
+                    for: connection
+                )
+            }
+            output.maxRecordedDuration = CMTime(seconds: Double(CameraCaptureView.maxVideoSeconds), preferredTimescale: 600)
+            output.maxRecordedFileSize = Int64(CameraCaptureView.maxVideoBytes)
+            // Keeps glucose alarms audible while the microphone is on.
+            try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
+            output.startRecording(to: url, recordingDelegate: self)
+        }
+
+        /// Back to the photo setup, with the microphone released.
+        private func finish(with data: Data?) {
+            session.beginConfiguration()
+            if let microphone {
+                session.removeInput(microphone)
+            }
+            microphone = nil
+            session.removeOutput(output)
+            session.sessionPreset = .photo
+            session.commitConfiguration()
+            // An alarm that started meanwhile uses the playback category; leave its session alone.
+            let audio = AVAudioSession.sharedInstance()
+            if audio.category == .playAndRecord {
+                try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+            DispatchQueue.main.async { [self] in onFinish?(data) }
+        }
+
+        func fileOutput(_: AVCaptureFileOutput, didStartRecordingTo _: URL, from _: [AVCaptureConnection]) {
+            DispatchQueue.main.async { [self] in onStart?() }
+        }
+
+        func fileOutput(_: AVCaptureFileOutput, didFinishRecordingTo url: URL, from _: [AVCaptureConnection], error: Error?) {
+            // Reaching the time limit is reported as an error, with a usable file.
+            let isUsable = error == nil
+                || (error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
+            let data = isUsable ? try? Data(contentsOf: url) : nil
+            try? FileManager.default.removeItem(at: url)
+            queue.async { [self] in finish(with: data) }
         }
     }
 

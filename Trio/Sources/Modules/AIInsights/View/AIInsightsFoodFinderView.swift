@@ -1,10 +1,7 @@
-import AVFoundation
 import CoreData
 import UIKit
-import PhotosUI
 import SwiftUI
 import Swinject
-import UniformTypeIdentifiers
 
 extension AIInsights {
     struct FoodFinderView: BaseView {
@@ -31,10 +28,6 @@ extension AIInsights {
         @State private var portionTrackOwner: UUID?
         @State private var selectedSourceItem: FoodItem?
         @State private var keyboardLift: CGFloat = 0
-        @State private var showVideoChoices = false
-        @State private var showVideoRecorder = false
-        @State private var showVideoPicker = false
-        @State private var pickedVideo: PhotosPickerItem?
         @State private var amountNeededText = ""
 
         @FetchRequest(
@@ -132,6 +125,9 @@ extension AIInsights {
                             done(await state.attachScannedBarcodeFromCamera(barcode))
                         }
                     },
+                    onVideoCaptured: { data, mimeType in
+                        state.attachVideo(data, mimeType: mimeType)
+                    },
                     onImagesCaptured: { images in
                         state.attachImages(images)
                     }
@@ -207,33 +203,6 @@ extension AIInsights {
                 ) { newValue in
                     state.updatePortion(for: item.id, multiplier: newValue)
                 }
-            }
-            .confirmationDialog(
-                String(localized: "Meal video", comment: "FoodFinder video source chooser"),
-                isPresented: $showVideoChoices,
-                titleVisibility: .visible
-            ) {
-                Button(String(localized: "Record video", comment: "FoodFinder record meal video")) {
-                    showVideoRecorder = true
-                }
-                Button(String(localized: "Choose video", comment: "FoodFinder pick meal video")) {
-                    showVideoPicker = true
-                }
-                Button(String(localized: "Cancel", comment: "Cancel video choice"), role: .cancel) {}
-            }
-            .photosPicker(isPresented: $showVideoPicker, selection: $pickedVideo, matching: .videos)
-            .onChange(of: pickedVideo) { _, item in
-                guard let item else { return }
-                Task { await loadPickedVideo(item) }
-            }
-            .fullScreenCover(isPresented: $showVideoRecorder) {
-                FoodFinderVideoRecorder { data, mime in
-                    state.attachVideo(data, mimeType: mime)
-                    showVideoRecorder = false
-                } onCancel: {
-                    showVideoRecorder = false
-                }
-                .ignoresSafeArea()
             }
             .alert(
                 String(localized: "How much was used?", comment: "FoodFinder barcode amount prompt title"),
@@ -1699,7 +1668,7 @@ extension AIInsights {
                     compactContextBanner(result)
                 }
 
-                if !state.capturedImages.isEmpty || !state.capturedBarcodeItems.isEmpty {
+                if !state.capturedImages.isEmpty || state.capturedVideo != nil || !state.capturedBarcodeItems.isEmpty {
                     attachedDraftStrip
                 }
 
@@ -1740,7 +1709,6 @@ extension AIInsights {
         private var compactFoodInputRow: some View {
             HStack(alignment: .bottom, spacing: 8) {
                 cameraButton
-                videoButton
 
                 HStack(alignment: .bottom, spacing: 4) {
                     TextField(
@@ -1818,39 +1786,7 @@ extension AIInsights {
             .buttonStyle(.plain)
             .foregroundStyle(colorScheme == .dark ? .white : .primary)
             .disabled(state.isAnalyzing)
-            .accessibilityLabel(String(localized: "Camera, scan barcodes, photo library", comment: "FoodFinder camera button accessibility label"))
-        }
-
-        private var videoButton: some View {
-            Button {
-                isTextFieldFocused = false
-                showVideoChoices = true
-            } label: {
-                Image(systemName: state.capturedVideo == nil ? "video.fill" : "video.fill.badge.checkmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 42, height: 42)
-                    .background(
-                        Circle()
-                            .fill(colorScheme == .dark ? Color.bgDarkerDarkBlue : Color(.systemGray5))
-                    )
-                    .overlay(
-                        Circle()
-                            .stroke(Color.accentColor.opacity(0.22), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(colorScheme == .dark ? .white : .primary)
-            .disabled(state.isAnalyzing)
-            .accessibilityLabel(String(localized: "Record or choose a meal video", comment: "FoodFinder video button accessibility label"))
-        }
-
-        private func loadPickedVideo(_ item: PhotosPickerItem) async {
-            defer { pickedVideo = nil }
-            guard let movie = try? await item.loadTransferable(type: FoodFinderPickedMovie.self) else {
-                state.errorMessage = String(localized: "That video could not be opened.", comment: "FoodFinder video load error")
-                return
-            }
-            state.attachVideo(movie.data, mimeType: movie.mimeType)
+            .accessibilityLabel(String(localized: "Camera, video, scan barcodes, photo library", comment: "FoodFinder camera button accessibility label"))
         }
 
         private var dictationButton: some View {
@@ -2639,67 +2575,5 @@ private struct FlowLayout: Layout {
         }
 
         return LayoutResult(size: CGSize(width: maxWidth, height: totalHeight), positions: positions)
-    }
-}
-
-/// Movie picked from the library, kept as bytes so Gemini can receive the audio track with the picture.
-private struct FoodFinderPickedMovie: Transferable {
-    let data: Data
-    let mimeType: String
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .movie) { received in
-            let data = try Data(contentsOf: received.file)
-            let mime = received.file.pathExtension.lowercased() == "mov" ? "video/quicktime" : "video/mp4"
-            return FoodFinderPickedMovie(data: data, mimeType: mime)
-        }
-    }
-}
-
-/// Short camera recording with narration. The clip is capped so the inline Gemini request stays small.
-private struct FoodFinderVideoRecorder: UIViewControllerRepresentable {
-    var onFinish: (Data, String) -> Void
-    var onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onFinish: onFinish, onCancel: onCancel)
-    }
-
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
-        picker.mediaTypes = [UTType.movie.identifier]
-        picker.videoMaximumDuration = 20
-        picker.videoQuality = .typeMedium
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
-
-    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
-        let onFinish: (Data, String) -> Void
-        let onCancel: () -> Void
-
-        init(onFinish: @escaping (Data, String) -> Void, onCancel: @escaping () -> Void) {
-            self.onFinish = onFinish
-            self.onCancel = onCancel
-        }
-
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            onCancel()
-        }
-
-        func imagePickerController(
-            _ picker: UIImagePickerController,
-            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
-        ) {
-            guard let url = info[.mediaURL] as? URL, let data = try? Data(contentsOf: url), !data.isEmpty else {
-                onCancel()
-                return
-            }
-            let mime = url.pathExtension.lowercased() == "mov" ? "video/quicktime" : "video/mp4"
-            onFinish(data, mime)
-        }
     }
 }
