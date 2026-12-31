@@ -17,11 +17,11 @@ is only used for the free checks beforehand. Full details, scripts and troublesh
    `gh workflow run "4. Build Trio" --repo pov-it/Trio --ref <branch> -f check_only=true`.
    Continue only when it succeeds for the pushed commit. If the workflow is disabled, leave it disabled and say so.
 4. **Build**: start the workflow **Trio to TestFlight** for the branch on
-   https://codemagic.io/app/6b364efd7b804371b5a13064 in the user's own Chrome (he is signed in there).
+   https://codemagic.io/app/6b364efd7b804371b5a13064/settings in the user's own Chrome (he is signed in there).
    Pick the branch, not an old commit. Never build on GitHub and Codemagic at the same time: both use the
    same build number and one upload fails.
-5. **Monitor until done** — mandatory. Use the skill's `scripts/watch_codemagic.ps1`. A build takes about
-   20 minutes of the 250 free minutes per month.
+5. **Monitor until done** — mandatory. Use the skill's `scripts/watch_codemagic.ps1`. A build takes 20 to
+   30 minutes of the 250 free minutes per month.
 6. **On success**: read the step "Upload to TestFlight". Only "Successfully finished processing the build
    <version> - <number>" means it is in TestFlight. Report that number.
 7. **On failure**: read the log (`scripts/read_codemagic_log.ps1`), fix the root cause in source, and start again
