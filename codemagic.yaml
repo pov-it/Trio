@@ -1,0 +1,76 @@
+# Builds Trio on Codemagic when GitHub has no Mac available. Setup: fastlane/codemagic.md
+# Only starts by hand. Do not run it while GitHub is building too: both would use the same build number.
+workflows:
+  trio-testflight:
+    name: Trio to TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      # Same Xcode as .github/workflows/build_trio.yml
+      xcode: 27.0
+      groups:
+        - trio # TEAMID, GH_PAT, FASTLANE_KEY_ID, FASTLANE_ISSUER_ID, FASTLANE_KEY, MATCH_PASSWORD
+      vars:
+        GITHUB_REPOSITORY_OWNER: pov-it
+        GITHUB_REPOSITORY: pov-it/Trio
+        GITHUB_SERVER_URL: https://github.com
+    scripts:
+      - name: Check the settings
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          missing=()
+          for name in TEAMID GH_PAT FASTLANE_KEY_ID FASTLANE_ISSUER_ID FASTLANE_KEY MATCH_PASSWORD; do
+            [ -n "${!name:-}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "Missing in the variable group \"trio\": ${missing[*]}"
+            exit 1
+          fi
+          # The Fastfile expects the names GitHub Actions uses
+          {
+            echo "GITHUB_WORKSPACE=$CM_BUILD_DIR"
+            echo "GITHUB_REF_NAME=$CM_BRANCH"
+            echo "GIT_BRANCH=$CM_BRANCH"
+          } >> "$CM_ENV"
+
+      - name: Get the submodules
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          # Trio shows the branch name in the app, so do not build from a detached commit
+          git checkout -B "$CM_BRANCH"
+          git submodule sync --recursive
+          git submodule update --init --recursive --jobs 8
+
+      - name: Apply patches
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          if ls ./patches/* &> /dev/null; then
+            git apply ./patches/* --allow-empty -v --whitespace=fix
+          fi
+
+      - name: Install fastlane
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          gem install bundler --version "$(awk 'END{print $1}' Gemfile.lock)" --no-document
+          bundle install
+          # Do not print the match tables, same as on GitHub
+          sed -i "" "/puts(Terminal::Table.new(params))/d" "$(bundle show fastlane)/match/lib/match/table_printer.rb"
+
+      - name: Build
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          bundle exec fastlane build_trio
+
+      - name: Upload to TestFlight
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          bundle exec fastlane release
+    artifacts:
+      - artifacts/*
+      - buildlog/*
