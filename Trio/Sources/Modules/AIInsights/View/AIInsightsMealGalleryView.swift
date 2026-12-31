@@ -74,6 +74,7 @@ extension AIInsights {
         @State private var showFilters = false
         @State private var showShareSettings = false
         @State private var showExportSheet = false
+        @State private var showDriveSheet = false
         @State private var shareEnabled = MealCompanionPublisher.shared.isShareEnabled
         @State private var folderNames: [String] = []
         @State private var folderAssignments: [String: [String]] = [:]
@@ -337,6 +338,9 @@ extension AIInsights {
             .sheet(isPresented: $showExportSheet) {
                 MealGalleryExportSheet()
             }
+            .sheet(isPresented: $showDriveSheet) {
+                MealDriveSheet()
+            }
             .alert(
                 String(localized: "New folder", comment: "FoodFinder new saved-meal folder alert title"),
                 isPresented: $isAddingFolder
@@ -445,6 +449,15 @@ extension AIInsights {
                             )
                         }
                         Button {
+                            showDriveSheet = true
+                        } label: {
+                            Label {
+                                Text(verbatim: "Google Drive")
+                            } icon: {
+                                Image(systemName: driveIcon)
+                            }
+                        }
+                        Button {
                             showShareSettings = true
                         } label: {
                             Label(
@@ -459,6 +472,12 @@ extension AIInsights {
                     .accessibilityLabel(String(localized: "Library options", comment: "Meal library options menu"))
                 }
             }
+        }
+
+        private var driveIcon: String {
+            let uploader = MealDriveUploader.shared
+            if uploader.errorMessage != nil { return "exclamationmark.icloud" }
+            return uploader.account == nil ? "icloud.and.arrow.up" : "checkmark.icloud"
         }
 
         private var scopeChips: some View {

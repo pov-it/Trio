@@ -432,6 +432,12 @@ extension Notification.Name {
                 Task.detached(priority: .utility) {
                     await AIInsights.RecapForegroundCoordinator.runMonthlyCatchUpIfDue(resolver: TrioApp.resolver)
                 }
+                // Does nothing until Google Drive is connected in the FoodFinder meal library.
+                if initState.complete {
+                    Task(priority: .utility) {
+                        await AIInsights.MealDriveUploader.shared.upload(automatic: true)
+                    }
+                }
             }
         }
     }

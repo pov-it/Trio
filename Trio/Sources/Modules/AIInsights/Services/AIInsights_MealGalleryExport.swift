@@ -217,18 +217,62 @@ extension AIInsights {
             store: MealGalleryStore,
             options: Options
         ) throws -> File {
+            let contents = contents(meals: meals, inputs: inputs, inputStore: inputStore, store: store, options: options)
+            let stamp = fileStamp(options.now, timeZone: options.timeZone)
+            let zipURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FoodFinder-meals-\(stamp).zip", isDirectory: false)
+            removeEarlierExports()
+            let documents = try documents(for: contents, research: research, exportedAt: options.now, timeZone: options.timeZone)
+            try ZipStore.write(entries: documents + contents.media, to: zipURL)
+            return File(url: zipURL, mealCount: contents.rows.count, photoCount: contents.photoCount)
+        }
+
+        typealias Entry = (name: String, content: ZipStore.Content)
+
+        /// What one export holds. The ZIP and the Google Drive upload use the same names and documents.
+        struct Contents {
+            var rows: [ExportMeal]
+            var inputs: [EncodedInput]
+            /// Original photos and videos.
+            var media: [Entry]
+            var photoCount: Int
+
+            /// Leaves out media that did not arrive, so the documents only name files that can be opened.
+            mutating func forget(_ missing: Set<String>) {
+                guard !missing.isEmpty else { return }
+                for index in inputs.indices {
+                    inputs[index].photos.removeAll(where: missing.contains)
+                    inputs[index].videos.removeAll(where: missing.contains)
+                }
+                for index in rows.indices where rows[index].photoFilename.map(missing.contains) == true {
+                    rows[index].photoFilename = nil
+                }
+            }
+        }
+
+        /// - Parameter uploaded: Media that is already at the destination. It stays listed after it was removed from this phone.
+        static func contents(
+            meals: [ExportMeal],
+            inputs: [MealInput],
+            inputStore: MealInputStore,
+            store: MealGalleryStore,
+            options: Options,
+            uploaded: Set<String> = []
+        ) -> Contents {
             var rows = meals
-            var mediaFiles: [(name: String, content: ZipStore.Content)] = []
+            var mediaFiles: [Entry] = []
             var photoCount = 0
             let exportedInputs = inputs.map { input in
                 func files(_ names: [String], included: Bool) -> [String] {
                     guard included else { return [] }
                     return names.compactMap { name in
                         let url = inputStore.url(of: name, mealID: input.mealID)
-                        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
                         let path = "inputs/\(input.mealID.uuidString)/\(name)"
-                        mediaFiles.append((path, .file(url)))
-                        return path
+                        if FileManager.default.fileExists(atPath: url.path) {
+                            mediaFiles.append((path, .file(url)))
+                            return path
+                        }
+                        return uploaded.contains(path) ? path : nil
                     }
                 }
                 let photos = files(input.photos, included: options.includePhotos)
@@ -247,50 +291,52 @@ extension AIInsights {
                         rows[index].photoFilename = original
                         continue
                     }
+                    let name = "photos/\(id.uuidString).jpg"
                     let content: ZipStore.Content
                     if let data = rows[index].inlinePhoto, !data.isEmpty {
                         content = .data(data)
                     } else if let url = store.pictureURL(forMealID: id) {
                         content = .file(url)
                     } else {
+                        rows[index].photoFilename = uploaded.contains(name) ? name : nil
                         continue
                     }
-                    let name = "photos/\(id.uuidString).jpg"
                     rows[index].photoFilename = name
                     mediaFiles.append((name, content))
                     photoCount += 1
                 }
             }
+            return Contents(rows: rows, inputs: exportedInputs, media: mediaFiles, photoCount: photoCount)
+        }
 
+        /// The JSON and CSV files. Without `exportedAt` they only change when a meal changes.
+        static func documents(
+            for contents: Contents,
+            research: [MealResearchRecord]?,
+            exportedAt: Date?,
+            timeZone: TimeZone
+        ) throws -> [Entry] {
             let document = ExportDocument(
                 schemaVersion: schemaVersion,
-                exportedAt: formatTimestamp(options.now, timeZone: options.timeZone),
-                meals: rows.map { $0.encoded(timeZone: options.timeZone) }
+                exportedAt: exportedAt.map { formatTimestamp($0, timeZone: timeZone) },
+                meals: contents.rows.map { $0.encoded(timeZone: timeZone) }
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            let json = try encoder.encode(document)
-            let csv = csvData(rows: rows, timeZone: options.timeZone)
-
-            let stamp = fileStamp(options.now, timeZone: options.timeZone)
-            let zipURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("FoodFinder-meals-\(stamp).zip", isDirectory: false)
-            removeEarlierExports()
-
-            var entries: [(name: String, content: ZipStore.Content)] = [
-                ("meals.json", .data(json)),
-                ("meals.csv", .data(csv)),
-                ("items.csv", .data(itemsCSVData(rows: rows, timeZone: options.timeZone)))
+            var entries: [Entry] = try [
+                ("meals.json", .data(encoder.encode(document))),
+                ("meals.csv", .data(csvData(rows: contents.rows, timeZone: timeZone))),
+                ("items.csv", .data(itemsCSVData(rows: contents.rows, timeZone: timeZone)))
             ]
-            if !exportedInputs.isEmpty {
-                try entries.append(("inputs.json", .data(encoder.encode(exportedInputs))))
+            if !contents.inputs.isEmpty {
+                try entries.append(("inputs.json", .data(encoder.encode(contents.inputs))))
             }
             if let research {
-                try entries.append(("research.json", .data(JSONCoding.encoder.encode(research))))
+                let researchEncoder = JSONCoding.encoder
+                researchEncoder.outputFormatting.insert(.sortedKeys)
+                try entries.append(("research.json", .data(researchEncoder.encode(research))))
             }
-            entries.append(contentsOf: mediaFiles)
-            try ZipStore.write(entries: entries, to: zipURL)
-            return File(url: zipURL, mealCount: rows.count, photoCount: photoCount)
+            return entries
         }
 
         /// An export with videos can be gigabytes, so the previous one does not stay behind in the temporary folder.
@@ -599,7 +645,7 @@ extension AIInsights {
 
     struct ExportDocument: Encodable {
         var schemaVersion: Int
-        var exportedAt: String
+        var exportedAt: String?
         var meals: [EncodedMeal]
 
         enum CodingKeys: String, CodingKey {
@@ -704,6 +750,14 @@ extension AIInsights {
                 switch self {
                 case let .data(data): return data
                 case let .file(url): return try Data(contentsOf: url)
+                }
+            }
+
+            /// Bytes, or nil when the file is gone.
+            var size: Int? {
+                switch self {
+                case let .data(data): return data.count
+                case let .file(url): return ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.intValue
                 }
             }
         }

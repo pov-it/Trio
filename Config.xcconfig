@@ -11,6 +11,10 @@ DEVELOPER_TEAM = ##TEAM_ID##
 // For example: myOwnApp.$(DEVELOPMENT_TEAM).trio
 BUNDLE_IDENTIFIER = org.nightscout.$(DEVELOPMENT_TEAM).trio
 
+// iOS OAuth client for the FoodFinder upload to Google Drive (not a secret, but tied to the bundle identifier above)
+// Setup: DeveloperDocs/GoogleDriveUpload.md. Leave empty to build without Google Drive
+GOOGLE_DRIVE_CLIENT_ID =
+
 // Danger zone - do not modify these unless you know what you are doing
 
 // The TRIO_APP_GROUP_ID should not be modified - it is required to have this exact format
