@@ -17,10 +17,19 @@ A personal account gets 250 free Mac minutes per month. Do not enable billing if
 | `FASTLANE_KEY_ID` | Same as the GitHub secret |
 | `FASTLANE_ISSUER_ID` | Same as the GitHub secret |
 | `FASTLANE_KEY` | Same as the GitHub secret: the whole `.p8` file, including the BEGIN and END lines |
-| `MATCH_PASSWORD` | Same as the GitHub secret |
+| `MATCH_PASSWORD` | Same as the GitHub secret `CODEMAGIC_MATCH_PASSWORD`, see below |
 | `GH_PAT` | The new token from step 3 |
 
-GitHub does not show saved secrets, so take the values from your own notes.
+GitHub does not show saved secrets, so take the values from your own notes. If the `.p8` file is gone, make a new key with the role App Manager in App Store Connect, under **Users and Access**, **Integrations**.
+
+## Certificates
+
+Codemagic reads a copy of the certificates from the `codemagic` branch of `Match-Secrets`. That copy has its own password, so the original `MATCH_PASSWORD` is not needed.
+
+1. Save a password of at least 20 characters as the GitHub secret `CODEMAGIC_MATCH_PASSWORD`, and as `MATCH_PASSWORD` in Codemagic.
+2. Run "3. Create Certificates" on GitHub with **Only copy the certificates for Codemagic**. It takes about a minute and needs no Mac.
+
+Repeat step 2 when the certificate or a profile has been renewed. To change the password, repeat both steps.
 
 ## Build
 
@@ -28,4 +37,4 @@ GitHub does not show saved secrets, so take the values from your own notes.
 2. Make sure no build is waiting or running on GitHub. Two builds at once get the same build number and one upload fails.
 3. In Codemagic choose **Start new build**, pick the branch and the workflow **Trio to TestFlight**.
 
-Codemagic can only read the certificates. If they have expired or a profile is missing, run "3. Create Certificates" on GitHub first.
+Codemagic can only read the certificates. If they have expired or a profile is missing, run "3. Create Certificates" on GitHub first, and then once more with the copy option.

@@ -14,6 +14,8 @@ workflows:
         GITHUB_REPOSITORY_OWNER: pov-it
         GITHUB_REPOSITORY: pov-it/Trio
         GITHUB_SERVER_URL: https://github.com
+        # Copy of the certificates with its own password, see fastlane/codemagic.md
+        MATCH_GIT_BRANCH: codemagic
     scripts:
       - name: Check the settings
         script: |
@@ -25,6 +27,10 @@ workflows:
           done
           if [ ${#missing[@]} -gt 0 ]; then
             echo "Missing in the variable group \"trio\": ${missing[*]}"
+            exit 1
+          fi
+          if ! printf '%s\n' "$FASTLANE_KEY" | openssl pkey -noout 2> /dev/null; then
+            echo "FASTLANE_KEY is not a complete .p8 key. Paste the whole file again, including the BEGIN and END lines."
             exit 1
           fi
           # The Fastfile expects the names GitHub Actions uses

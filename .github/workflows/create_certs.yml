@@ -9,6 +9,10 @@ on:
         description: "Regenerate Match provisioning profiles (does not nuke certificates)"
         type: boolean
         default: false
+      codemagic_copy:
+        description: "Only copy the certificates for Codemagic, with their own password (no Mac needed)"
+        type: boolean
+        default: false
 
 env:
   TEAMID: ${{ secrets.TEAMID }}
@@ -23,8 +27,47 @@ env:
   FORCE_PROFILES: ${{ vars.FORCE_PROFILES }}
 
 jobs:
+  # Puts a copy in the "codemagic" branch of Match-Secrets. The other jobs are skipped.
+  codemagic_copy:
+    name: Copy certificates for Codemagic
+    if: ${{ github.event.inputs.codemagic_copy == 'true' }}
+    runs-on: ubuntu-26.04
+    env:
+      CODEMAGIC_MATCH_PASSWORD: ${{ secrets.CODEMAGIC_MATCH_PASSWORD }}
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v5
+
+      - name: Checkout Match-Secrets
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository_owner }}/Match-Secrets
+          token: ${{ secrets.GH_PAT }}
+          path: match
+          fetch-depth: 0
+
+      - name: Copy the certificates
+        run: |
+          set -euo pipefail
+          version=$(tr -d '\r' < Gemfile.lock | sed -n 's/^    fastlane (\([0-9.]*\))$/\1/p')
+          gem unpack fastlane --version "$version" --target "$RUNNER_TEMP"
+          ruby scripts/copy_certs_for_codemagic.rb "$RUNNER_TEMP/fastlane-$version" match "$RUNNER_TEMP/copy"
+
+          cd match
+          if git rev-parse -q --verify origin/codemagic > /dev/null; then
+            git checkout -q codemagic
+          else
+            git checkout -q --orphan codemagic
+          fi
+          git rm -rqf .
+          cp -r "$RUNNER_TEMP/copy/." .
+          git add -A
+          git -c user.name="github-actions" -c user.email="github-actions@github.com" commit -qm "Copy the Trio certificates for Codemagic"
+          git push origin codemagic
+
   validate:
     name: Validate
+    if: ${{ github.event.inputs.codemagic_copy != 'true' }}
     uses: ./.github/workflows/validate_secrets.yml
     secrets: inherit
 
