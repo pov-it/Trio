@@ -595,7 +595,7 @@ extension AIInsights {
                 return coreDataCarbs
             }
             // Fallback to Nightscout API
-            return await nightscoutManager.fetchCarbs()
+            return await nightscoutManager.fetchCarbs().entries
         }
 
         /// Reads carbs directly from CoreData (`CarbEntryStored` entity).

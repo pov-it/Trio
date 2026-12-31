@@ -147,11 +147,6 @@ extension Home.RootView {
         .accessibilityValue(Text(state.currentIOB.formattedIOB() + " " + UnitSpelling.spoken("U")))
     }
 
-    func refreshAlarmsSnooze() {
-        alarmsSnoozeUntil = UserDefaults.standard
-            .object(forKey: "UserNotificationsManager.snoozeUntilDate") as? Date ?? .distantPast
-    }
-
     /// Sparkles pill matching the alarm bell; opens AI Hub (chat, insights, trackers).
     @ViewBuilder var aiHubPill: some View {
         NavigationLink {
